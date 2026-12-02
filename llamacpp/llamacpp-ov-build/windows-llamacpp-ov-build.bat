@@ -5,8 +5,8 @@ REM ============================================
 REM llama.cpp OpenVINO Build Script (Ninja)
 REM ============================================
 
-set "OPENVINO_VERSION_MAJOR=2026.4.1"
-set "OPENVINO_VERSION_FULL=2026.4.1.22982.07f9c262b05"
+set "OPENVINO_VERSION_MAJOR=2026.5"
+set "OPENVINO_VERSION_FULL=2026.5.0.23836.73088206582"
 
 set "SCRIPT_DIR=%~dp0"
 set "VCPKG_DIR=C:\vcpkg"
