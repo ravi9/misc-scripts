@@ -9,8 +9,8 @@
 # Start of the script
 conda create -n det2 python=3.8
 conda activate det2
-mkdir 7eleven
-cd 7eleven/
+mkdir ov-detectron2
+cd ov-detectron2/
 
 pip install torch==2.0 torchvision==0.15.1 onnx opencv-python
 
@@ -18,7 +18,7 @@ git clone https://github.com/facebookresearch/detectron2.git
 python -m pip install -e detectron2
 
 # Download coco dataset for detectron2
-cd ~/7eleven/detectron2/datasets/
+cd ~/ov-detectron2/detectron2/datasets/
 mkdir coco
 cd coco
 wget -c http://images.cocodataset.org/annotations/annotations_trainval2017.zip
@@ -29,7 +29,7 @@ unzip train2017.zip
 unzip val2017.zip
 #
 
-cd ~/7eleven/detectron2/
+cd ~/ov-detectron2/detectron2/
 tools/deploy/export_model.py -h
 
 mkdir rp-output
