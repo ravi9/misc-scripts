@@ -194,7 +194,7 @@ cd /d C:\llamacpp-bench
 llamacpp_openvino_build.bat
 ```
 
-What the script does (per `docs/backend/OPENVINO.md` automated Windows build script):
+What the script does (per the Windows build script in `ggml/src/ggml-openvino/dev_doc/COOKBOOK.md`):
 
 1. `winget install` Git, Ninja, CMake, VS 2022 Build Tools.
 2. Clones `https://github.com/microsoft/vcpkg` to `C:\vcpkg`, bootstraps it, and installs `opencl`.
@@ -241,7 +241,7 @@ Invoke-WebRequest `
 Expected size: ~7.3 GB.
 
 > [!NOTE]
-> Per `docs/backend/OPENVINO.md`, `gemma-4-12B-it-Q4_K_M` is validated on the OpenVINO **CPU** and **GPU** backends but is **not** validated on **NPU**. This is why this guide compares Vulkan-GPU vs OpenVINO-GPU rather than involving the NPU.
+> Per `docs/backend/OPENVINO.md`, `gemma-4-12B-it-Q4_K_M` is validated on the OpenVINO **CPU**, **GPU** and **NPU** devices. This guide compares Vulkan-GPU vs OpenVINO-GPU, so it does not involve the NPU.
 
 ---
 
@@ -271,7 +271,7 @@ The OpenVINO backend forwards the GGML device based on `GGML_OPENVINO_DEVICE` �
 
 ## 7. Benchmark each backend
 
-The standard apples-to-apples `llama-bench` invocation runs the default prompt-processing (`pp512`) and text-generation (`tg128`) tests. Per `docs/backend/OPENVINO.md` the OpenVINO backend **requires `-fa 1`** in `llama-bench`, so we pass `-fa 1` to both for a fair comparison.
+The standard apples-to-apples `llama-bench` invocation runs the default prompt-processing (`pp512`) and text-generation (`tg128`) tests. Flash attention is on by default in `llama-bench` (`-fa auto`), so `-fa 1` is not required; `docs/backend/OPENVINO.md` only says that it must stay on for the NPU. We pass `-fa 1` to both so that the two runs use the same explicit setting.
 
 Open a fresh `cmd` from `C:\llamacpp-bench\llama.cpp` for each run.
 
@@ -292,7 +292,7 @@ build\ReleaseVK\bin\llama-bench.exe ^
 Notes:
 
 - `-ngl 99` offloads every layer to the GPU. The Vulkan backend honours `-ngl` directly.
-- `-fa 1` enables flash-attention (required by the OpenVINO run; kept identical here for parity).
+- `-fa 1` enables flash-attention explicitly (the default `-fa auto` also enables it; kept identical in both runs for parity).
 - `-r 5` is the default — bump it to `-r 10` if you need tighter standard deviations.
 - `-o md` writes the Markdown table to stdout; we redirect it to `vulkan_gpu_gemma4_12b.md` so it can be diffed against the OpenVINO run.
 
@@ -319,7 +319,7 @@ Notes (all from `docs/backend/OPENVINO.md`):
 - Stateless execution, the default, is the supported mode. `GGML_OPENVINO_STATEFUL_EXECUTION` is deprecated and will be removed; leave it unset.
 - `GGML_OPENVINO_CACHE_DIR` enables compiled-model caching across runs — the **first** run is slower because the GGML graph is translated/compiled to OpenVINO IR; the **second** run reads from cache and is the number you want to compare.
 - The OpenVINO backend ignores `-ngl` because it owns the whole graph; do not pass it.
-- `-fa 1` is **mandatory** for `llama-bench` with this backend.
+- `-fa 1` is optional for `llama-bench` with this backend: flash attention is on by default (`-fa auto`). Do not turn it off; with `-fa off`, the run fails on the NPU.
 
 > [!TIP]
 > Run the OpenVINO command **twice** and use the second run's numbers for the comparison — that excludes the one-time graph compilation cost.
@@ -380,7 +380,7 @@ $vk + $ov | Select-Object model_filename, backend, n_gpu_layers, flash_attn, tes
 
 | Symptom                                                                                  | Likely cause and fix                                                                                                                                                                                                          |
 | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `llama-bench` hangs or fails immediately on the OpenVINO run                             | `-fa 1` is missing. The OpenVINO backend requires flash-attention in `llama-bench`.                                                                                                                                           |
+| `llama-bench` hangs or fails immediately on the OpenVINO run                             | Check that flash attention is not off (`-fa 0`). It is on by default (`-fa auto`); `-fa 1` forces it on. With `-fa off`, the run fails on the NPU.                                                                            |
 | Vulkan run shows `0 layers offloaded` / abysmal `tg128`                                  | `-ngl` is missing or too small. Use `-ngl 99` to offload all layers; verify with `--list-devices` that a `Vulkan` device is present.                                                                                          |
 | OpenVINO run defaults to CPU even though `GGML_OPENVINO_DEVICE=GPU` was set              | `set` was used in a different `cmd` window than the one running `llama-bench`. Set the variable in the **same** shell, or use `setx` then open a new shell.                                                                   |
 | Massive first-run latency on OpenVINO                                                    | Expected — the GGML graph is compiled to OpenVINO IR. Set `GGML_OPENVINO_CACHE_DIR=C:\tmp\ov_cache` and discard the first run.                                                                                                |

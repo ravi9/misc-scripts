@@ -12,6 +12,7 @@
 #   LLAMA_CLI_PATH=./build/ReleaseOV/bin/llama-cli ./llama-cli-smoke-test.sh
 #   MODEL_DIR="$HOME/models_q4_km" ./llama-cli-smoke-test.sh
 #   TIMEOUT_SEC=600 ./llama-cli-smoke-test.sh                 # per-test time limit (default 300 s)
+#   OPENVINO_SETUPVARS=/path/to/setupvars.sh ./llama-cli-smoke-test.sh
 #   ./llama-cli-smoke-test.sh path/to/previous_results.csv   # resume a prior run
 #
 # What it creates:
@@ -26,8 +27,9 @@
 #
 # Requirements:
 #   - llama-cli built and present at LLAMA_CLI_PATH (default: ./build/ReleaseOV/bin/llama-cli)
-#   - OpenVINO environment available via /opt/intel/openvino/setupvars.sh
-#   - Models in MODEL_DIR as *.gguf files (symlinks are followed)
+#   - OpenVINO environment available via OPENVINO_SETUPVARS (default:
+#     /opt/intel/openvino/setupvars.sh), or already set up (INTEL_OPENVINO_DIR is set)
+#   - Models in MODEL_DIR as *.gguf files (symlinks are followed; mmproj*.gguf files are ignored)
 #
 # Example:
 #   ./llama-cli-smoke-test.sh
@@ -39,6 +41,7 @@ MODEL_DIR="${MODEL_DIR:-${HOME}/models_q4_km}"
 LLAMA_CLI_PATH="${LLAMA_CLI_PATH:-./build/ReleaseOV/bin/llama-cli}"
 CTX_SIZE=64
 TIMEOUT_SEC="${TIMEOUT_SEC:-300}"
+OPENVINO_SETUPVARS="${OPENVINO_SETUPVARS:-/opt/intel/openvino/setupvars.sh}"
 
 # --- Resume Logic Configuration ---
 # Pass the old CSV file path as an argument to resume: ./script.sh [old_csv_path]
@@ -193,12 +196,15 @@ run_test() {
 
 # -----------------------------------------------------------------------------
 set +u
-if [[ -f "/opt/intel/openvino/setupvars.sh" ]]; then
+if [[ -n "$INTEL_OPENVINO_DIR" ]]; then
+    echo -e "${CYAN}[INFO]${NC} OpenVINO environment already set ($INTEL_OPENVINO_DIR). Skipping setupvars.sh."
+elif [[ -f "$OPENVINO_SETUPVARS" ]]; then
     echo -e "${CYAN}[INFO]${NC} Sourcing OpenVINO environment..."
-    source /opt/intel/openvino/setupvars.sh
+    # shellcheck disable=SC1090
+    source "$OPENVINO_SETUPVARS"
     echo -e "${CYAN}[INFO]${NC} $OpenVINO_DIR environment loaded."
 else
-    echo -e "${YELLOW}[WARN]${NC} OpenVINO setupvars.sh not found at /opt/intel/openvino/setupvars.sh"
+    echo -e "${YELLOW}[WARN]${NC} OpenVINO setupvars.sh not found at $OPENVINO_SETUPVARS"
 fi
 set -u
 
@@ -207,7 +213,7 @@ if [[ ! -x "$LLAMA_CLI_PATH" ]]; then
     exit 1
 fi
 
-mapfile -t model_paths < <(find -L "$MODEL_DIR" -maxdepth 1 -name "*.gguf" -type f | sort)
+mapfile -t model_paths < <(find -L "$MODEL_DIR" -maxdepth 1 -name "*.gguf" ! -name "mmproj*" -type f | sort)
 total_models=${#model_paths[@]}
 if [[ $total_models -eq 0 ]]; then
     echo -e "${RED}[ERROR]${NC} No .gguf models in $MODEL_DIR"

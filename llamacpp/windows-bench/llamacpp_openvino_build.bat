@@ -3,7 +3,7 @@ setlocal enabledelayedexpansion
 
 REM ============================================
 REM llama.cpp OpenVINO Build Script (Ninja)
-REM Source: docs/backend/OPENVINO.md
+REM Source: ggml/src/ggml-openvino/dev_doc/COOKBOOK.md
 REM ============================================
 
 set "OPENVINO_VERSION_MAJOR=2026.5"
@@ -64,6 +64,7 @@ REM ============================================
 if not exist "llama.cpp\CMakeLists.txt" (
     echo Cloning llama.cpp...
     git clone https://github.com/ggml-org/llama.cpp
+    if errorlevel 1 exit /b 1
 )
 
 cd /d "llama.cpp"
@@ -136,7 +137,7 @@ echo ============================================
 REM Locate Visual Studio Build Tools vcvars64.bat
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 if exist "%VSWHERE%" (
-    for /f "usebackq tokens=*" %%i in (`"%VSWHERE%" -latest -products Microsoft.VisualStudio.Product.BuildTools -property installationPath`) do (
+    for /f "usebackq tokens=*" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2^>nul`) do (
         set "VS_PATH=%%i"
     )
 )
@@ -181,7 +182,7 @@ echo Binaries: %CD%\build\ReleaseOV\bin
 echo.
 echo NOTE: To run, source setupvars.bat and pick a device:
 echo   call "C:\Intel\openvino\setupvars.bat"
-echo   set GGML_OPENVINO_DEVICE=CPU   ^&^& REM or GPU / NPU
+echo   set GGML_OPENVINO_DEVICE=CPU^&^& REM or GPU / NPU
 echo   build\ReleaseOV\bin\llama-cli.exe -m model.gguf
 echo.
 

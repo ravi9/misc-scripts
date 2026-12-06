@@ -26,9 +26,9 @@ Measured on 2026-10-26 on the test machine: Intel Core Ultra 7 258V (Lunar Lake,
 | OS | Ubuntu 24.04 or 26.04 | Ubuntu 26.04.1, kernel 7.0 |
 | RAM | 32 GB. 16 GB is not enough for the largest models. | Peak for one cell: 21.5 GiB (gemma-4-12B on NPU) |
 | Free disk | 120 GB | 112 GB in total: models 109.3 GB, llama.cpp source and history 0.8 GB, build 1.4 GB, OpenVINO 0.35 GB, logs under 1 MB |
-| OpenVINO | Latest release, in `/opt/intel/openvino` | 2026.4.1 |
-| GPU driver | Intel compute runtime 26.35.39758.10 (`intel-opencl-icd`, `libze-intel-gpu1`), IGC 2.41.5 | Same |
-| NPU driver | Intel NPU driver 1.38.0 | Same |
+| OpenVINO | In `/opt/intel/openvino`, or set `OPENVINO_SETUPVARS` | 2026.4.1 in the 2026-10-26 reference run |
+| GPU driver | Intel compute runtime (`intel-opencl-icd`, `libze-intel-gpu1`) and IGC | 26.35.39758.10 and IGC 2.41.5 in the 2026-10-26 reference run |
+| NPU driver | Intel NPU driver | 1.38.0 in the 2026-10-26 reference run |
 | Permissions | Your user is in the `render` group (access to `/dev/dri/renderD*` and `/dev/accel/accel0`) | |
 
 Peak RAM for one cell with the two largest models. This is the drop in `MemAvailable` during the cell, so GPU and NPU buffers are included.
@@ -62,7 +62,7 @@ Notes:
 
 ### 1. Install drivers and OpenVINO
 
-GPU and NPU drivers: follow [Additional Configurations for Hardware Acceleration](https://docs.openvino.ai/2026/get-started/install-openvino/configurations.html). Install the driver versions in [System requirements](#system-requirements).
+GPU and NPU drivers: follow [Additional Configurations for Hardware Acceleration](https://docs.openvino.ai/2026/get-started/install-openvino/configurations.html). The driver versions of the reference run are in [System requirements](#system-requirements).
 
 OpenCL (the OpenVINO backend build needs it):
 
@@ -73,11 +73,11 @@ sudo apt-get install -y ocl-icd-opencl-dev opencl-headers opencl-clhpp-headers i
 OpenVINO, from the archive:
 
 ```bash
-wget https://raw.githubusercontent.com/ravi9/misc-scripts/refs/heads/main/openvino/ov-archive-install/install-openvino-from-archive.sh
+wget https://raw.githubusercontent.com/ravi9/misc-scripts/refs/heads/main/openvino/install-openvino/install-openvino-from-archive.sh
 bash install-openvino-from-archive.sh
 ```
 
-- The script installs the latest OpenVINO release in `/opt/intel/openvino_<version>` and points the symlink `/opt/intel/openvino` to it.
+- The script installs the OpenVINO release that is pinned in the script in `/opt/intel/openvino_<version>` and points the symlink `/opt/intel/openvino` to it.
 - It also installs the build tools (`build-essential`, `cmake`, `ninja-build`) and the OpenVINO runtime dependencies.
 - It uses `sudo`.
 
@@ -104,7 +104,7 @@ cmake -B build/ReleaseOV -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_OPENVINO=ON
 cmake --build build/ReleaseOV --parallel
 ```
 
-[`../../llamacpp-ov-build/ubuntu-llamacpp-ov-build.sh`](../../llamacpp-ov-build/ubuntu-llamacpp-ov-build.sh) does most of steps 1 and 2 in one script: it installs the packages and the latest OpenVINO release, clones upstream llama.cpp and builds it. It installs `intel-opencl-icd` from the Ubuntu archive, which can be older than the GPU driver above, and it does not install the NPU driver.
+[`../../build/ubuntu-llamacpp-ov-build.sh`](../../build/ubuntu-llamacpp-ov-build.sh) does most of steps 1 and 2 in one script: it installs the packages and the OpenVINO release that is pinned in the script (`OPENVINO_VERSION_MAJOR`), clones upstream llama.cpp and builds it. It installs `intel-opencl-icd` from the Ubuntu archive, which can be older than the GPU driver above, and it does not install the NPU driver.
 
 ### 3. Get the scripts and download the models
 
@@ -148,9 +148,10 @@ llama-cli-smoke-logs/<timestamp>/<model>.gguf/<CPU|GPU|NPU>_stateful_0.log
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `MODEL_DIR` | `~/models_q4_km` | Folder with the `*.gguf` models. Symlinks are followed. |
+| `MODEL_DIR` | `~/models_q4_km` | Folder with the `*.gguf` models. Symlinks are followed. `mmproj*.gguf` files are ignored. |
 | `LLAMA_CLI_PATH` | `./build/ReleaseOV/bin/llama-cli` | The `llama-cli` binary to test |
 | `TIMEOUT_SEC` | `300` | Time limit for one cell, in seconds |
+| `OPENVINO_SETUPVARS` | `/opt/intel/openvino/setupvars.sh` | The OpenVINO `setupvars.sh` to source. Not sourced when `INTEL_OPENVINO_DIR` is already set. |
 
 To test only some models, put symlinks to them in a separate folder:
 
@@ -195,7 +196,7 @@ For a failed cell, read its log: `llama-cli-smoke-logs/<timestamp>/<model>.gguf/
 Run on 2026-10-26 on the test machine: **93 ✓, 4 ~, 5 ✗** of 102 cells. CPU passed for all 34 models.
 
 - Build: `ravi9/llama.cpp` `dev_backend_openvino` at `9e01c2f67`, plus https://github.com/ravi9/llama.cpp/pull/359 (merged after the run).
-- OpenVINO 2026.4.1, GPU driver 26.35.39758.10, NPU driver 1.38.0.
+- Versions in this run (not requirements): OpenVINO 2026.4.1, GPU driver 26.35.39758.10, NPU driver 1.38.0.
 
 | Model | Device | Result | Error |
 |-------|--------|--------|-------|
@@ -246,4 +247,4 @@ bash llama-cli-smoke-test.sh "${CSV%.csv}_npu-rerun.csv"
 | All NPU cells fail | No NPU, no NPU driver, or no access to `/dev/accel/accel0`. Check the `render` group. |
 | All GPU cells fail | No GPU compute runtime, or no access to `/dev/dri/renderD*`. Check the `render` group. |
 | `llama-cli not found at ./build/ReleaseOV/bin/llama-cli` | Run the script from the llama.cpp root folder, or set `LLAMA_CLI_PATH`. |
-| `OpenVINO setupvars.sh not found` | Install OpenVINO in `/opt/intel/openvino`, or make a symlink there to your install folder. |
+| `OpenVINO setupvars.sh not found` | Install OpenVINO in `/opt/intel/openvino`, or set `OPENVINO_SETUPVARS` to the `setupvars.sh` of your install folder. |

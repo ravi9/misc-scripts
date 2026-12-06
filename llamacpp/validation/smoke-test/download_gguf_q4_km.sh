@@ -119,8 +119,15 @@ download_model() {
   local duration_seconds
   local size_bytes
 
+  local wget_args=(-c)
+  if [[ -n "$HF_TOKEN" ]]; then
+    wget_args+=(--header="Authorization: Bearer ${HF_TOKEN}")
+  fi
+
   start_time="$(date +%s)"
-  wget -c "$url" -O "$out_file"
+  if wget "${wget_args[@]}" "$url" -O "$out_file.part"; then
+    mv "$out_file.part" "$out_file"
+  fi
   end_time="$(date +%s)"
 
   duration_seconds=$((end_time - start_time))
@@ -180,4 +187,6 @@ echo " Total Time:                    $(format_duration_hm "$total_duration_seco
 echo " Total Disk Space Used:         $(bytes_to_gb "$download_dir_bytes") GB"
 echo " Free Disk Space Remaining:     $(bytes_to_gb "$free_space_bytes") GB"
 echo "============================================"
+
+exit $(( failed_count ? 1 : 0 ))
 
