@@ -1,26 +1,38 @@
 # test-ov-release-ci.ps1
 #
-# NOTE: this script mirrors an OLDER release.yml windows-openvino job. The
-# current job differs: it configures with -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF
-# -DGGML_CPU=OFF (no LLAMA_BUILD_* / GGML_RPC flags), builds only the
-# ggml-openvino target (llama-server and the CPU backend come from the
-# windows-cpu zip in the release "Merge artifacts" step), also packs
-# docs\licensing as openvino-licensing, and zips the contents of bin\Release.
+# Local validation for the windows-openvino release packaging in
+# llama.cpp/.github/workflows/release.yml. Mirrors the CI job:
+#   1. Configure llama.cpp with -DGGML_OPENVINO=ON -DGGML_BACKEND_DL=ON
+#      -DGGML_NATIVE=OFF -DGGML_CPU=OFF -DLLAMA_BUILD_BORINGSSL=ON using the
+#      VS 17 2022 generator + vcpkg toolchain (same flags as CI).
+#   2. Build ONLY the ggml-openvino target, into a SEPARATE build dir
+#      (build\ReleaseOV-CI) so the existing build\ReleaseOV from
+#      llamacpp_openvino_build.bat is left intact.
+#   3. Run the EXACT pack-step PowerShell from release.yml (copies the OpenVINO
+#      + TBB DLLs, cache.json, docs\licensing as openvino-licensing and LICENSE
+#      into bin\Release\) and zip the CONTENTS of bin\Release.
+#   4. Extract the zip to a clean test folder and check that the package is
+#      self-contained:
+#        a. the expected files are in it;
+#        b. ggml-openvino.dll and the OpenVINO plugins import only DLLs that are
+#           in the package or in the Windows system directory
+#           (dumpbin /dependents);
+#        c. ggml-openvino.dll loads in a child PowerShell with a sanitised PATH
+#           (System32 only, no setupvars, no vcpkg, no OpenVINO).
+#   5. Optional (-CpuPackageDir): merge the package with an extracted
+#      windows-cpu release package the way the "Merge artifacts" step of
+#      release-publish.yml does, and run llama-cli.exe --list-devices there
+#      with the same sanitised PATH.
 #
-# Local validation for the windows-openvino release packaging fix in
-# llama.cpp/.github/workflows/release.yml. Mirrors the fixed CI job:
-#   1. Configure llama.cpp with -DGGML_OPENVINO=ON -DLLAMA_BUILD_BORINGSSL=ON
-#      using the VS 17 2022 generator + vcpkg toolchain (same as CI).
-#   2. Build into a SEPARATE build dir (build\ReleaseOV-CI) so the existing
-#      build\ReleaseOV from llamacpp_openvino_build.bat is left intact.
-#   3. Run the EXACT pack-step PowerShell from the fixed release.yml (copies
-#      OpenVINO + TBB DLLs into bin\Release\, plus LICENSE) and zip it.
-#   4. Extract the zip to a clean test folder and run llama-cli.exe -h with a
-#      sanitised PATH (System32 only, no setupvars, no vcpkg, no OpenVINO).
+# The zip has NO llama-cli.exe: the job builds only the backend DLL. llama-server,
+# the tools and the CPU backend come from the windows-cpu zip, which the
+# "Merge artifacts" step injects into this zip when the release is published.
 #
-# Pass: exit code 0 with help text printed -> package is self-contained.
-# Fail: non-zero exit (e.g. -1073741515 = STATUS_DLL_NOT_FOUND) -> still has
-#       missing-DLL dependency; inspect output to see which DLL.
+# Last synced with release.yml and release-publish.yml at commit 7258196bf
+# (ravi9/llama.cpp, branch dev_backend_openvino).
+#
+# Pass: exit code 0 -> package is self-contained.
+# Fail: exit code 1 -> the verdict lists each missing file or DLL.
 
 [CmdletBinding()]
 param(
@@ -30,6 +42,9 @@ param(
     [string]$BuildDir = "build\ReleaseOV-CI",
     [string]$ZipPath  = "C:\llamacpp-bench\test-llama-bin-win-openvino-x64.zip",
     [string]$TestDir  = "C:\llamacpp-bench\test-openvino-extracted",
+    # Optional: folder with an extracted llama-<tag>-bin-win-cpu-x64.zip, built
+    # from the same llama.cpp commit. Enables step 5; the merge goes to "$TestDir-merged".
+    [string]$CpuPackageDir = "",
     [switch]$SkipBuild   # rerun only Pack + Test against an existing $BuildDir
 )
 
@@ -42,6 +57,74 @@ function Section($msg) {
     Write-Host "============================================================" -ForegroundColor Cyan
 }
 
+# The DLL names in the "Image has the following dependencies" block of
+# dumpbin /dependents. The delay-load block is skipped: Windows resolves a
+# delay-loaded DLL only on first use, so it is not needed to load the image.
+function Get-DllImport($dumpbin, $dll) {
+    $names   = @()
+    $inBlock = $false
+    foreach ($line in (& $dumpbin /nologo /dependents $dll)) {
+        if     ($line -match 'Image has the following dependencies')                         { $inBlock = $true  }
+        elseif ($line -match 'Image has the following delay load dependencies|^\s*Summary')  { $inBlock = $false }
+        elseif ($inBlock -and $line -match '^\s+(\S+)\s*$')                                  { $names += $matches[1] }
+    }
+    if ($LASTEXITCODE -ne 0) { throw "dumpbin /dependents failed on $dll (exit $LASTEXITCODE)" }
+    return $names
+}
+
+# Walk the import tables from $roots through every imported DLL that is in $dir.
+# An import is resolved when the DLL is in $dir (Bundled), is a Windows API set
+# (api-ms-win-* / ext-ms-*: a virtual name with no file on disk) or is in
+# $systemDir (System). Everything else is Missing.
+function Test-DllImport($dumpbin, $dir, $systemDir, [string[]]$roots) {
+    $bundled = @{}
+    $system  = @{}
+    $missing = @()
+    $queue   = New-Object System.Collections.Queue
+    foreach ($root in $roots) { $bundled[$root.ToLower()] = $true; $queue.Enqueue($root) }
+    while ($queue.Count -gt 0) {
+        $dll = $queue.Dequeue()
+        foreach ($dep in (Get-DllImport $dumpbin (Join-Path $dir $dll))) {
+            $key = $dep.ToLower()
+            if (Test-Path (Join-Path $dir $dep)) {
+                if (-not $bundled.ContainsKey($key)) { $bundled[$key] = $true; $queue.Enqueue($dep) }
+            } elseif ($key -match '^(api|ext)-ms-' -or (Test-Path (Join-Path $systemDir $dep))) {
+                $system[$key] = $true
+            } else {
+                $missing += "$dll imports $dep"
+            }
+        }
+    }
+    return [pscustomobject]@{
+        Bundled = @($bundled.Keys | Sort-Object)
+        System  = @($system.Keys  | Sort-Object)
+        Missing = $missing
+    }
+}
+
+# Run a program with PATH reduced to $path, so that a DLL can only come from
+# the program's own folder or from Windows itself. Returns exit code + output.
+function Invoke-WithPath($path, $exe, [string[]]$arguments, $workDir) {
+    $stdoutFile = [System.IO.Path]::GetTempFileName()
+    $stderrFile = [System.IO.Path]::GetTempFileName()
+    $savedPath  = $env:PATH
+    try {
+        $env:PATH = $path
+        $proc = Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory $workDir `
+                              -NoNewWindow -Wait -PassThru `
+                              -RedirectStandardOutput $stdoutFile `
+                              -RedirectStandardError  $stderrFile
+        return [pscustomobject]@{
+            ExitCode = $proc.ExitCode
+            StdOut   = (Get-Content $stdoutFile -Raw) -as [string]
+            StdErr   = (Get-Content $stderrFile -Raw) -as [string]
+        }
+    } finally {
+        $env:PATH = $savedPath
+        Remove-Item $stdoutFile, $stderrFile -Force
+    }
+}
+
 # -----------------------------------------------------------------------------
 # 0. Sanity checks
 # -----------------------------------------------------------------------------
@@ -50,6 +133,10 @@ Section "Checking prerequisites"
 if (-not (Test-Path "$RepoRoot\CMakeLists.txt"))                       { throw "llama.cpp source not found at $RepoRoot" }
 if (-not (Test-Path "$OvRoot\setupvars.bat"))                          { throw "OpenVINO toolkit not found at $OvRoot"   }
 if (-not (Test-Path "$VcpkgDir\scripts\buildsystems\vcpkg.cmake"))     { throw "vcpkg not found at $VcpkgDir"             }
+if ($CpuPackageDir) {
+    if (-not (Test-Path "$CpuPackageDir\llama-cli.exe"))               { throw "llama-cli.exe not found in -CpuPackageDir $CpuPackageDir" }
+    $CpuPackageDir = (Resolve-Path $CpuPackageDir).Path   # absolute: the script changes to $RepoRoot below
+}
 
 # Locate 7z.exe: PATH, then common install locations. Fall back to built-in
 # Compress-Archive / Expand-Archive cmdlets if 7z is unavailable.
@@ -79,6 +166,7 @@ Write-Host "  OpenVINO  : $OvRoot"
 Write-Host "  vcpkg     : $VcpkgDir"
 Write-Host "  VS        : $VsPath"
 Write-Host "  Build dir : $RepoRoot\$BuildDir  (separate from existing build\ReleaseOV)"
+if ($CpuPackageDir) { Write-Host "  CPU pkg   : $CpuPackageDir" }
 
 Set-Location $RepoRoot
 
@@ -117,7 +205,7 @@ set > "$envDump"
     Remove-Item $tmpBat, $envDump -Force
 
     # -------------------------------------------------------------------------
-    # 2. CMake configure - EXACT same flags as the fixed release.yml CI step
+    # 2. CMake configure - EXACT same flags as the release.yml CI step
     # -------------------------------------------------------------------------
     Section "CMake configure (CI-equivalent flags)"
 
@@ -131,22 +219,18 @@ set > "$envDump"
     $ErrorActionPreference = 'Continue'
     try {
         $cfgLog = Join-Path $env:TEMP "openvino-ci-cmake-configure.log"
-        # VCPKG_APPLOCAL_DEPS is left at its default (ON). vcpkg's applocal step
-        # copies the imported DLLs (OpenCL.dll, etc.) into each exe's directory
-        # automatically. There is a known race under heavy parallel builds where
-        # multiple subprojects copy the same DLL simultaneously and one hits
-        # "file in use" (exit 32). If that happens locally, re-run or pass
-        # -DVCPKG_APPLOCAL_DEPS=OFF and copy OpenCL.dll explicitly in the Pack step.
+        # VCPKG_APPLOCAL_DEPS is left at its default (ON), as in CI. vcpkg's
+        # applocal step is what copies OpenCL.dll next to ggml-openvino.dll; the
+        # Pack step does not copy it. The import check in step 7 shows whether
+        # OpenCL.dll comes from the package or from System32.
         & cmake -B $BuildDir -G "Visual Studio 17 2022" `
             -A x64 `
             -DCMAKE_BUILD_TYPE=Release `
             -DGGML_OPENVINO=ON `
+            -DGGML_BACKEND_DL=ON `
+            -DGGML_NATIVE=OFF `
+            -DGGML_CPU=OFF `
             -DLLAMA_BUILD_BORINGSSL=ON `
-            -DLLAMA_BUILD_EXAMPLES=OFF `
-            -DLLAMA_BUILD_TESTS=OFF `
-            -DLLAMA_BUILD_TOOLS=ON `
-            -DLLAMA_BUILD_SERVER=ON `
-            -DGGML_RPC=ON `
             -DCMAKE_TOOLCHAIN_FILE="$VcpkgDir\scripts\buildsystems\vcpkg.cmake" *>&1 |
             Tee-Object -FilePath $cfgLog
         $cfgExit = $LASTEXITCODE
@@ -157,12 +241,12 @@ set > "$envDump"
         }
 
         # ---------------------------------------------------------------------
-        # 3. Build
+        # 3. Build - only the ggml-openvino target, as in CI
         # ---------------------------------------------------------------------
-        Section "Building (this can take 15-30 min on a cold cache)"
+        Section "Building target ggml-openvino"
 
         $buildLog = Join-Path $env:TEMP "openvino-ci-cmake-build.log"
-        & cmake --build $BuildDir --config Release -- /m *>&1 |
+        & cmake --build $BuildDir --config Release --target ggml-openvino -- /m *>&1 |
             Tee-Object -FilePath $buildLog
         $buildExit = $LASTEXITCODE
         if ($buildExit -ne 0) {
@@ -201,12 +285,12 @@ set > "$envDump"
 }
 
 # -----------------------------------------------------------------------------
-# 4. Pack - byte-for-byte same logic as release.yml windows-openvino Pack step
+# 4. Pack - same logic as release.yml windows-openvino Pack step
 # -----------------------------------------------------------------------------
 Section "Pack artifacts (mirrors release.yml windows-openvino Pack step)"
 
 $dest = ".\$BuildDir\bin\Release"
-if (-not (Test-Path $dest)) { throw "Expected binaries at $dest - did the build succeed?" }
+if (-not (Test-Path "$dest\ggml-openvino.dll")) { throw "ggml-openvino.dll not found at $dest - did the build succeed?" }
 
 $ovBin = Join-Path $OvRoot 'runtime\bin\intel64\Release'
 Copy-Item -Path (Join-Path $ovBin '*.dll')       -Destination $dest -Force
@@ -215,14 +299,20 @@ Copy-Item -Path (Join-Path $ovBin 'cache.json')  -Destination $dest -Force
 $tbbBin = Join-Path $OvRoot 'runtime\3rdparty\tbb\bin'
 Copy-Item -Path (Join-Path $tbbBin 'tbb*.dll') -Destination $dest -Force
 
+# OpenVINO licensing
+$licensingDest = Join-Path $dest 'openvino-licensing'
+New-Item -ItemType Directory -Force -Path $licensingDest | Out-Null
+Copy-Item -Path (Join-Path $OvRoot 'docs\licensing\*') -Destination $licensingDest -Recurse -Force
+
 Copy-Item LICENSE $dest
 
+# The zip holds the CONTENTS of bin\Release (no Release\ folder inside).
 if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
 if ($SevenZip) {
-    & $SevenZip a -snl $ZipPath ".\$BuildDir\bin\*" | Out-Null
+    & $SevenZip a -snl $ZipPath "$dest\*" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "7z failed" }
 } else {
-    Compress-Archive -Path ".\$BuildDir\bin\*" -DestinationPath $ZipPath -Force
+    Compress-Archive -Path "$dest\*" -DestinationPath $ZipPath -Force
 }
 Write-Host "  Zip created: $ZipPath ($([math]::Round((Get-Item $ZipPath).Length/1MB,1)) MB)"
 
@@ -240,68 +330,190 @@ if ($SevenZip) {
     Expand-Archive -Path $ZipPath -DestinationPath $TestDir -Force
 }
 
-$testExe = Join-Path $TestDir "Release\llama-cli.exe"
-if (-not (Test-Path $testExe)) { throw "llama-cli.exe not found at $testExe after extract" }
 Write-Host "  Extracted to: $TestDir"
-Write-Host "  Files: $(@(Get-ChildItem -Path (Join-Path $TestDir 'Release') -File).Count)"
+Write-Host "  Files: $(@(Get-ChildItem -Path $TestDir -File).Count)"
+
+$ovDll      = Join-Path $TestDir 'ggml-openvino.dll'
+$systemDir  = Join-Path $env:SystemRoot 'System32'
+$systemPath = "$systemDir;$env:SystemRoot"   # the sanitised PATH of steps 8 and 9
+$failures   = @()                            # one line per problem; empty = PASS
 
 # -----------------------------------------------------------------------------
-# 6. Run llama-cli.exe -h with a SANITISED PATH (System32 only)
-#    This proves the package works on a machine with no OpenVINO + no vcpkg.
+# 6. Expected files - what the build and the Pack step put in the package
 # -----------------------------------------------------------------------------
-Section "Running llama-cli.exe -h with sanitised PATH (System32 only)"
+Section "Checking the package content"
 
-$savedPath = $env:PATH
-try {
-    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-    Push-Location (Join-Path $TestDir "Release")
-
-    # Capture stdout + stderr separately for clearer diagnostics
-    $stdoutFile = [System.IO.Path]::GetTempFileName()
-    $stderrFile = [System.IO.Path]::GetTempFileName()
-    $proc = Start-Process -FilePath ".\llama-cli.exe" -ArgumentList "-h" `
-                          -NoNewWindow -Wait -PassThru `
-                          -RedirectStandardOutput $stdoutFile `
-                          -RedirectStandardError  $stderrFile
-    $exitCode = $proc.ExitCode
-    $stdout = (Get-Content $stdoutFile -Raw) -as [string]
-    $stderr = (Get-Content $stderrFile -Raw) -as [string]
-    Remove-Item $stdoutFile, $stderrFile -Force
-
-    Pop-Location
-} finally {
-    $env:PATH = $savedPath
+$expected = @(
+    'ggml-openvino.dll',               # the backend, the only thing this job builds
+    'openvino.dll',                    # OpenVINO runtime
+    'openvino_intel_cpu_plugin.dll',   # OpenVINO device plugins
+    'openvino_intel_gpu_plugin.dll',
+    'openvino_intel_npu_plugin.dll',
+    'tbb12.dll',                       # TBB
+    'cache.json',
+    'LICENSE',
+    'openvino-licensing\*'             # at least one file from docs\licensing
+)
+foreach ($item in $expected) {
+    if (Test-Path (Join-Path $TestDir $item)) {
+        Write-Host "  ok       $item"
+    } else {
+        Write-Host "  MISSING  $item" -ForegroundColor Red
+        $failures += "not in the package: $item"
+    }
+}
+if (Test-Path (Join-Path $TestDir '*.exe')) {
+    Write-Host "  WARNING: the package contains .exe files; the CI package has none." -ForegroundColor Yellow
+    Write-Host "           $BuildDir is probably left from a full build - rerun without -SkipBuild." -ForegroundColor Yellow
 }
 
-Write-Host ""
-Write-Host "  Exit code : $exitCode"
-Write-Host "  PATH used : $env:SystemRoot\System32;$env:SystemRoot"
-Write-Host ""
-Write-Host "--- stdout (first 30 lines) ---" -ForegroundColor DarkGray
-if ($stdout) { ($stdout -split "`r?`n" | Select-Object -First 30) | ForEach-Object { Write-Host $_ } }
-else         { Write-Host "(empty)" }
-if ($stderr) {
+if (-not (Test-Path $ovDll)) {
     Write-Host ""
-    Write-Host "--- stderr ---" -ForegroundColor DarkGray
-    Write-Host $stderr
+    Write-Host "  ggml-openvino.dll is missing - skipping the DLL checks." -ForegroundColor Red
+} else {
+    # -------------------------------------------------------------------------
+    # 7. Import check: every DLL that ggml-openvino.dll and the OpenVINO plugins
+    #    import must be in the package or in System32. ggml-openvino.dll imports
+    #    openvino.dll; OpenVINO loads the plugin DLLs by name at run time, so
+    #    they are extra starting points.
+    # -------------------------------------------------------------------------
+    Section "Checking DLL imports (dumpbin /dependents)"
+
+    # dumpbin is on PATH after the vcvars64 import; with -SkipBuild take it from the VS install.
+    $dumpbin = $null
+    $cmd = Get-Command dumpbin -ErrorAction SilentlyContinue
+    if ($cmd) {
+        $dumpbin = $cmd.Source
+    } else {
+        $found = Get-ChildItem -Path "$VsPath\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" -ErrorAction SilentlyContinue |
+                 Sort-Object FullName | Select-Object -Last 1
+        if ($found) { $dumpbin = $found.FullName }
+    }
+
+    if (-not $dumpbin) {
+        Write-Host "  dumpbin.exe not found - import check skipped, the load test below still runs." -ForegroundColor Yellow
+    } else {
+        $roots   = @('ggml-openvino.dll') + @(Get-ChildItem -Path $TestDir -Filter 'openvino_*_plugin.dll' | ForEach-Object { $_.Name })
+        $imports = Test-DllImport $dumpbin $TestDir $systemDir $roots
+
+        Write-Host "  dumpbin       : $dumpbin"
+        Write-Host "  Start from    : $($roots -join ', ')"
+        Write-Host "  In the package: $($imports.Bundled -join ', ')"
+        Write-Host "  From System32 : $($imports.System -join ', ')"
+        Write-Host "                  (not in the package: these must exist on the target machine too)"
+        if ($imports.Missing) {
+            foreach ($m in $imports.Missing) {
+                Write-Host "  MISSING       : $m" -ForegroundColor Red
+                $failures += "unresolved import: $m"
+            }
+        } else {
+            Write-Host "  Missing       : (none)"
+        }
+    }
+
+    # -------------------------------------------------------------------------
+    # 8. Load test: load ggml-openvino.dll in a child PowerShell with a
+    #    SANITISED PATH (System32 only). This shows that Windows finds every DLL
+    #    it needs with no OpenVINO + no vcpkg on PATH.
+    #    LoadLibraryEx with LOAD_WITH_ALTERED_SEARCH_PATH searches the folder of
+    #    the DLL first. Windows does the same for llama-cli.exe in the released
+    #    zip, where the exe and the DLL are in one folder.
+    # -------------------------------------------------------------------------
+    Section "Loading ggml-openvino.dll with sanitised PATH (System32 only)"
+
+    $probe = @'
+Add-Type -Namespace OvCi -Name Loader -MemberDefinition @"
+[DllImport("kernel32.dll")]
+static extern uint SetErrorMode(uint uMode);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+static extern IntPtr LoadLibraryExW(string lpLibFileName, IntPtr hFile, uint dwFlags);
+// 0 when the DLL loads, else the Win32 error code.
+public static int TryLoad(string path) {
+    SetErrorMode(0x0001);  // SEM_FAILCRITICALERRORS: no error dialog
+    IntPtr h = LoadLibraryExW(path, IntPtr.Zero, 0x00000008);  // LOAD_WITH_ALTERED_SEARCH_PATH
+    return h == IntPtr.Zero ? Marshal.GetLastWin32Error() : 0;
+}
+"@
+"LOAD_RESULT=$([OvCi.Loader]::TryLoad('__DLL__'))"
+'@
+    $probe   = $probe.Replace('__DLL__', $ovDll.Replace("'", "''"))
+    $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($probe))
+    $psExe   = (Get-Process -Id $PID).Path
+    $load    = Invoke-WithPath $systemPath $psExe @('-NoProfile', '-NonInteractive', '-OutputFormat', 'Text', '-EncodedCommand', $encoded) $TestDir
+
+    Write-Host "  PATH used : $systemPath"
+    if ($load.StdOut -match 'LOAD_RESULT=(\d+)') {
+        $loadError = [int]$matches[1]
+        if ($loadError -eq 0) {
+            Write-Host "  Result    : loaded"
+        } else {
+            $loadMessage = (New-Object System.ComponentModel.Win32Exception $loadError).Message
+            Write-Host "  Result    : Win32 error $loadError - $loadMessage" -ForegroundColor Red
+            if ($loadError -eq 126) {
+                Write-Host "              (126 = ERROR_MOD_NOT_FOUND: a DLL that it imports was not found)" -ForegroundColor Red
+            }
+            $failures += "ggml-openvino.dll does not load with PATH=System32: Win32 error $loadError - $loadMessage"
+        }
+    } else {
+        Write-Host "  Result    : the load probe did not run (exit $($load.ExitCode))" -ForegroundColor Red
+        if ($load.StdErr) { Write-Host $load.StdErr }
+        $failures += "the load probe for ggml-openvino.dll did not run (exit $($load.ExitCode))"
+    }
+
+    # -------------------------------------------------------------------------
+    # 9. Optional end-to-end: merge with the windows-cpu package like the
+    #    "Merge artifacts" step of release-publish.yml, then let llama-cli.exe
+    #    load the backend. That step unzips the windows-cpu zip and adds its
+    #    files to the backend zip (zip -r), so for a file that is in both zips
+    #    the windows-cpu copy wins.
+    # -------------------------------------------------------------------------
+    if ($CpuPackageDir) {
+        Section "Merging with the windows-cpu package, running llama-cli.exe --list-devices"
+
+        $mergedDir = "$TestDir-merged"
+        if (Test-Path $mergedDir) { Remove-Item -Recurse -Force $mergedDir }
+        New-Item -ItemType Directory -Path $mergedDir -Force | Out-Null
+        Copy-Item -Path (Join-Path $TestDir '*')       -Destination $mergedDir -Recurse -Force
+        Copy-Item -Path (Join-Path $CpuPackageDir '*') -Destination $mergedDir -Recurse -Force
+
+        # --list-devices loads every backend DLL next to the exe and prints the
+        # devices that are not CPU type. The OpenVINO devices are named OPENVINO<n>.
+        $run = Invoke-WithPath $systemPath (Join-Path $mergedDir 'llama-cli.exe') @('--list-devices') $mergedDir
+
+        Write-Host "  Merged to : $mergedDir"
+        Write-Host "  PATH used : $systemPath"
+        Write-Host "  Exit code : $($run.ExitCode)"
+        Write-Host ""
+        Write-Host "--- stdout ---" -ForegroundColor DarkGray
+        if ($run.StdOut) { Write-Host $run.StdOut } else { Write-Host "(empty)" }
+        if ($run.StdErr) {
+            Write-Host "--- stderr ---" -ForegroundColor DarkGray
+            Write-Host $run.StdErr
+        }
+
+        if ($run.ExitCode -eq -1073741515 -or $run.ExitCode -eq 3221225781) {
+            $failures += "llama-cli.exe --list-devices: STATUS_DLL_NOT_FOUND (0xC0000135) in the merged package"
+        } elseif ($run.ExitCode -ne 0) {
+            $failures += "llama-cli.exe --list-devices: exit code $($run.ExitCode) in the merged package"
+        } elseif ($run.StdOut -notmatch '(?m)^\s*OPENVINO\d+:') {
+            $failures += "llama-cli.exe --list-devices shows no OPENVINO device: the backend did not load in the merged package"
+        }
+    }
 }
 
 # -----------------------------------------------------------------------------
-# 7. Verdict
+# 10. Verdict
 # -----------------------------------------------------------------------------
 Section "Verdict"
 
-if ($exitCode -eq 0 -and $stdout -and $stdout.Length -gt 0) {
+if ($failures.Count -eq 0) {
     Write-Host "  PASS - package is self-contained (no OpenVINO/vcpkg install required)" -ForegroundColor Green
+    if (-not $CpuPackageDir) {
+        Write-Host "  Not tested: a run of llama-cli.exe with this backend (needs -CpuPackageDir)."
+    }
     exit 0
-} elseif ($exitCode -eq -1073741515 -or $exitCode -eq 3221225781) {
-    Write-Host "  FAIL - STATUS_DLL_NOT_FOUND (0xC0000135)" -ForegroundColor Red
-    Write-Host "  A DLL dependency is still missing from the zip." -ForegroundColor Red
-    Write-Host "  Run this to identify which one:" -ForegroundColor Yellow
-    Write-Host "    dumpbin /dependents `"$testExe`"" -ForegroundColor Yellow
-    Write-Host "    dumpbin /dependents `"$(Join-Path $TestDir 'Release\ggml-openvino.dll')`"" -ForegroundColor Yellow
-    exit 1
 } else {
-    Write-Host "  FAIL - unexpected exit code $exitCode" -ForegroundColor Red
+    Write-Host "  FAIL - package is not self-contained" -ForegroundColor Red
+    foreach ($f in $failures) { Write-Host "    - $f" -ForegroundColor Red }
     exit 1
 }
