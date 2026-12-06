@@ -18,6 +18,10 @@ readonly NC='\033[0m'
 
 TEMP_DIR=""
 GITHUB_TOKEN=""
+# Level Zero loader (libze1): OpenVINO lists the NPU only with libze1 >= LIBZE1_MIN_VERSION.
+# The Ubuntu 24.04 archive has 1.16.1, so on 24.04 the script installs this pinned PPA snapshot .deb.
+readonly LIBZE1_MIN_VERSION="1.27.0"
+readonly LIBZE1_UBUNTU2404_DEB_URL="https://snapshot.ppa.launchpadcontent.net/kobuk-team/intel-graphics/ubuntu/20260324T100000Z/pool/main/l/level-zero-loader/libze1_1.27.0-1~24.04~ppa2_amd64.deb"
 trap 'cleanup' EXIT INT TERM
 
 log_info()    { echo -e "${GREEN}[INFO]${NC} $*" >&2; }
@@ -318,6 +322,39 @@ perform_gpu_update() {
 }
 
 # ----------------------------------------------------------------------
+# Make sure a Level Zero loader (libze1) new enough for the NPU is installed
+# ----------------------------------------------------------------------
+ensure_libze1() {
+    local installed
+    installed=$(get_installed_version libze1)
+    if ver_ge "$installed" "$LIBZE1_MIN_VERSION"; then
+        log_info "libze1 ${installed} is already installed (>= ${LIBZE1_MIN_VERSION})."
+        return 0
+    fi
+
+    # Version that apt would install (without epoch/debian/+build suffix)
+    local candidate
+    candidate=$(LC_ALL=C apt-cache policy libze1 2>/dev/null | sed -n 's/^ *Candidate: *//p' | cut -d':' -f2 | sed 's/[~+-].*//' || true)
+    [[ "$candidate" =~ ^[0-9] ]] || candidate="none"
+
+    if ver_ge "$candidate" "$LIBZE1_MIN_VERSION"; then
+        log_info "Installing libze1 ${candidate} from the Ubuntu archive ..."
+        sudo apt-get install -y libze1 || return 1
+    elif grep -q '^VERSION_ID="24.04"' /etc/os-release 2>/dev/null; then
+        local filename
+        filename=$(basename "$LIBZE1_UBUNTU2404_DEB_URL")
+        local dest="${TEMP_DIR}/${filename}"
+        log_info "Downloading ${filename} ..."
+        curl -k -sSfL --retry 3 --retry-delay 1 -o "$dest" "$LIBZE1_UBUNTU2404_DEB_URL" || return 1
+        # Force overwrite the old system level-zero file if the plain install fails.
+        sudo dpkg -i "$dest" || sudo dpkg -i --force-overwrite "$dest" || return 1
+    else
+        log_warn "No libze1 >= ${LIBZE1_MIN_VERSION} found for this Ubuntu release (installed: ${installed}, apt candidate: ${candidate})."
+        log_warn "OpenVINO may not list the NPU until you install libze1 >= ${LIBZE1_MIN_VERSION}."
+    fi
+}
+
+# ----------------------------------------------------------------------
 # Perform NPU update
 # ----------------------------------------------------------------------
 perform_npu_update() {
@@ -333,13 +370,7 @@ perform_npu_update() {
     [[ ${#debs[@]} -eq 0 ]] && { log_error "No .deb files in NPU tarball"; return 1; }
     sudo dpkg --purge --force-remove-reinstreq intel-driver-compiler-npu intel-fw-npu intel-level-zero-npu 2>/dev/null || true
     sudo dpkg -i "${debs[@]}" || sudo apt-get install -f -y
-    if apt-cache show level-zero-loader >/dev/null 2>&1; then
-        if ! dpkg-query -W level-zero-loader >/dev/null 2>&1; then
-            sudo apt-get install -y level-zero-loader
-        fi
-    else
-        log_warn "level-zero-loader package is not available in this Ubuntu repo; skipping optional dependency install."
-    fi
+    ensure_libze1 || return 1
 }
 
 # ----------------------------------------------------------------------

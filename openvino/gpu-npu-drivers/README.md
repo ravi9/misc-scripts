@@ -6,7 +6,7 @@
 ### Automated install / update (recommended)
 - [update-intel-gpu-npu-drivers.sh](update-intel-gpu-npu-drivers.sh) compares the installed GPU and NPU drivers with the latest GitHub releases, then installs or updates them.
 - The manual steps below pin specific versions.
-- On Ubuntu 24.04 the script does not install the Level Zero loader (`libze1`). If `NPU` is missing from the OpenVINO device list, install `libze1` as shown in the NPU steps below.
+- When the script installs or updates the NPU driver, it also makes sure the Level Zero loader (`libze1`) is 1.27.0 or newer: from the Ubuntu archive on 26.04, from the pinned PPA snapshot `.deb` on 24.04. If `NPU` is still missing from the OpenVINO device list, install `libze1` as shown in the NPU steps below.
 ```bash
 wget https://raw.githubusercontent.com/ravi9/misc-scripts/refs/heads/main/openvino/gpu-npu-drivers/update-intel-gpu-npu-drivers.sh
 bash update-intel-gpu-npu-drivers.sh
