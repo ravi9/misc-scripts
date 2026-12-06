@@ -1,6 +1,6 @@
 #!/bin/bash
 : <<'USAGE'
-wget https://raw.githubusercontent.com/ravi9/misc-scripts/refs/heads/main/openvino/ov-archive-install/install-openvino-from-archive.sh
+wget https://raw.githubusercontent.com/ravi9/misc-scripts/refs/heads/main/openvino/install-openvino/install-openvino-from-archive.sh
 bash install-openvino-from-archive.sh
 
 Script to Install OpenVINO Runtime on Ubuntu from an Archive File
@@ -37,10 +37,16 @@ if [ -d "$OPENVINO_INSTALL_DIR" ]; then
     echo "⚠️ OpenVINO ${OPENVINO_VERSION_MAJOR} already installed at $OPENVINO_INSTALL_DIR. Skipping download and extraction."
 else
     # --- DOWNLOAD ---
-    DOWNLOAD_URL="https://storage.openvinotoolkit.org/repositories/openvino/packages/${OPENVINO_VERSION_MAJOR}/linux/openvino_toolkit_ubuntu24_${OPENVINO_VERSION_FULL}_x86_64.tgz"
+    # Archive flavor follows the Ubuntu release: 22.x -> ubuntu22, 24.x/25.x -> ubuntu24, 26.x -> ubuntu26
+    case "$( . /etc/os-release ; echo "${VERSION_ID}" )" in
+        22.*) ARCHIVE_OS=ubuntu22 ;;
+        26.*) ARCHIVE_OS=ubuntu26 ;;
+        *)    ARCHIVE_OS=ubuntu24 ;;
+    esac
+    DOWNLOAD_URL="https://storage.openvinotoolkit.org/repositories/openvino/packages/${OPENVINO_VERSION_MAJOR}/linux/openvino_toolkit_${ARCHIVE_OS}_${OPENVINO_VERSION_FULL}_x86_64.tgz"
     TARBALL="openvino_${OPENVINO_VERSION_MAJOR}.tgz"
 
-    echo "⬇️  Downloading OpenVINO ${OPENVINO_VERSION_FULL}..."
+    echo "⬇️  Downloading OpenVINO ${OPENVINO_VERSION_FULL} (${ARCHIVE_OS} archive)..."
     if ! wget -O "$TARBALL" "$DOWNLOAD_URL"; then
         echo "❌ Failed to download from:"
         echo "   $DOWNLOAD_URL"
@@ -55,7 +61,7 @@ else
         exit 1
     fi
 
-    EXTRACTED_DIR="openvino_toolkit_ubuntu24_${OPENVINO_VERSION_FULL}_x86_64"
+    EXTRACTED_DIR="openvino_toolkit_${ARCHIVE_OS}_${OPENVINO_VERSION_FULL}_x86_64"
     if [ ! -d "$EXTRACTED_DIR" ]; then
         echo "❌ Extracted directory not found: $EXTRACTED_DIR"
         rm -f "$TARBALL"
@@ -73,10 +79,10 @@ OS_FULL=$( . /etc/os-release ; echo "${ID}${VERSION_ID}" )
 
 echo "Detected OS: ${OS_FULL}"
 
-# Download custom dependency installer only for Ubuntu 24.10, 25.04, 25.10
-if [ "$OS_FULL" == "ubuntu24.10" ] || [ "$OS_FULL" == "ubuntu25.04" ] || [ "$OS_FULL" == "ubuntu25.10" ]; then
+# Download custom dependency installer only for Ubuntu 24.10, 25.04, 25.10, 26.10
+if [ "$OS_FULL" == "ubuntu24.10" ] || [ "$OS_FULL" == "ubuntu25.04" ] || [ "$OS_FULL" == "ubuntu25.10" ] || [ "$OS_FULL" == "ubuntu26.10" ]; then
     echo "Downloading custom dependency installer for ${OS_FULL} ..."
-    CUSTOM_INSTALLER_URL="https://raw.githubusercontent.com/ravi9/misc-scripts/main/openvino/ov-archive-install/install_openvino_dependencies.sh"
+    CUSTOM_INSTALLER_URL="https://raw.githubusercontent.com/ravi9/misc-scripts/main/openvino/install-openvino/install_openvino_dependencies.sh"
     ORIGINAL_INSTALLER="$OPENVINO_INSTALL_DIR/install_dependencies/install_openvino_dependencies.sh"
 
     if ! sudo -E wget -O "$ORIGINAL_INSTALLER" "$CUSTOM_INSTALLER_URL"; then

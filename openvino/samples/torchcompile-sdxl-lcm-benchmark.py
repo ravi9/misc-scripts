@@ -138,8 +138,7 @@ def save_results(results: List[Dict], sw_versions: List[Dict], filename: str = N
         filename = f"benchmark_results_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
     
     with open(filename, 'w') as f:
-        json.dump(results, f, indent=2)
-        json.dump(sw_versions, f, indent=2)
+        json.dump({"results": results, "sw_versions": sw_versions}, f, indent=2)
         
     print(f"\nResults saved to {filename}")
 
@@ -171,7 +170,7 @@ def main():
     args = parser.parse_args()
     
     # Number of benchmark iterations
-    num_iter = args.bench_iter
+    num_iter = args.num_iter
 
     # Run modes to test
     run_modes = [

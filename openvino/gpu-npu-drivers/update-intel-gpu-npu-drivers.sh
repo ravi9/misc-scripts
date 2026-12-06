@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 : <<'USAGE'
-wget https://raw.githubusercontent.com/ravi9/misc-scripts/refs/heads/main/openvino/install-gpu-npu-drivers/update-intel-gpu-npu-drivers.sh
+wget https://raw.githubusercontent.com/ravi9/misc-scripts/refs/heads/main/openvino/gpu-npu-drivers/update-intel-gpu-npu-drivers.sh
 bash update-intel-gpu-npu-drivers.sh
 # If GitHub API rate limit exceeded, pass a personal access token as a parameter.
 bash update-intel-gpu-npu-drivers.sh --token ghp_xxx
@@ -43,19 +43,19 @@ ver_ge() {
     for ((i=0; i<max; i++)); do
         local n1=${a1[i]:-0}
         local n2=${a2[i]:-0}
-        (( n1 > n2 )) && return 0
-        (( n1 < n2 )) && return 1
+        (( 10#$n1 > 10#$n2 )) && return 0
+        (( 10#$n1 < 10#$n2 )) && return 1
     done
     return 0
 }
 
 # ----------------------------------------------------------------------
-# Get installed version of a package (without epoch/debian suffix)
+# Get installed version of a package (without epoch/debian/+build suffix)
 # ----------------------------------------------------------------------
 get_installed_version() {
     local pkg="$1"
     local ver
-    ver=$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null | cut -d':' -f2 | sed 's/[~-].*//' || true)
+    ver=$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null | cut -d':' -f2 | sed 's/[~+-].*//' || true)
     [[ -z "$ver" ]] && echo "none" || echo "$ver"
 }
 
@@ -217,10 +217,18 @@ check_npu_updates() {
     tag="${tag#v}"
     NPU_LATEST="$tag"
 
-    local tarball_url
-    tarball_url=$(echo "$response" | grep -o '"browser_download_url": *"[^"]*"' | sed 's/.*"\([^"]*\)"/\1/' | grep -E "ubuntu2404.*\.tar\.gz" | head -1)
+    # Tarball asset tag follows the Ubuntu release: 24.04 -> ubuntu2404, 26.04 -> ubuntu2604
+    local os_tag
+    os_tag="ubuntu$( . /etc/os-release 2>/dev/null ; echo "${VERSION_ID:-}" | tr -d '.' )"
+    local tarball_urls tarball_url
+    tarball_urls=$(echo "$response" | grep -o '"browser_download_url": *"[^"]*"' | sed 's/.*"\([^"]*\)"/\1/' || true)
+    tarball_url=$(echo "$tarball_urls" | grep -E "${os_tag}.*\.tar\.gz" | head -1 || true)
+    if [[ -z "$tarball_url" && "$os_tag" != "ubuntu2404" ]]; then
+        log_warn "No NPU tarball found for '${os_tag}'; falling back to the ubuntu2404 tarball."
+        tarball_url=$(echo "$tarball_urls" | grep -E "ubuntu2404.*\.tar\.gz" | head -1 || true)
+    fi
     if [[ -z "$tarball_url" ]]; then
-        log_error "No Ubuntu 24.04 tarball found for NPU (expected filename containing 'ubuntu2404.tar.gz')"
+        log_error "No Ubuntu tarball found for NPU (expected filename containing '${os_tag}.tar.gz' or 'ubuntu2404.tar.gz')"
         return 1
     fi
     NPU_ASSET_URL="$tarball_url"
@@ -363,7 +371,9 @@ main() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             -y|--yes) AUTO_YES=true ;;
-            -t|--token) GITHUB_TOKEN="${2:-}"; shift ;;
+            -t|--token)
+                [[ $# -ge 2 ]] || { log_error "Option $1 requires a value: $1 ghp_xxx"; exit 1; }
+                GITHUB_TOKEN="$2"; shift ;;
             --token=*) GITHUB_TOKEN="${1#*=}" ;;
             *) log_error "Unknown option: $1"; exit 1 ;;
         esac
@@ -372,8 +382,8 @@ main() {
 
     log_info "Intel GPU/NPU Driver Auto-Updater started."
     
-    if ! grep -q "Ubuntu 24.04" /etc/os-release; then
-        log_warn "This script is validated on Ubuntu 24.04. Detected OS: $(grep 'PRETTY_NAME' /etc/os-release | cut -d '=' -f2 | tr -d '\"')."
+    if ! grep -qE "Ubuntu (24|26)\.04" /etc/os-release; then
+        log_warn "This script is validated on Ubuntu 24.04 and 26.04. Detected OS: $(grep 'PRETTY_NAME' /etc/os-release | cut -d '=' -f2 | tr -d '\"')."
     fi
 
     TEMP_DIR=$(mktemp -d)
@@ -386,14 +396,6 @@ main() {
     local updates_available=false
     if [[ "$GPU_CR_UPDATE_NEEDED" == "true" || "$GPU_IGC_UPDATE_NEEDED" == "true" || "$NPU_UPDATE_NEEDED" == "true" ]]; then
         updates_available=true
-    fi
-
-    if [[ "$updates_available" == "true" ]]; then
-        if [[ "$AUTO_YES" == false ]]; then
-            read -p "Driver updates are available. Do you want to update now? (y/N) " -n 1 -r
-            echo
-            [[ ! $REPLY =~ ^[Yy]$ ]] && { log_info "Update cancelled."; exit 0; }
-        fi
     fi
 
     # No Intel GPU/NPU drivers installed: treat as a fresh install and ask first.
@@ -413,7 +415,13 @@ main() {
             [[ ! $REPLY =~ ^[Yy]$ ]] && { log_info "Install cancelled."; exit 0; }
         fi
         log_info "No drivers detected; proceeding with fresh installation."
-    elif [[ "$GPU_CR_UPDATE_NEEDED" != "true" && "$GPU_IGC_UPDATE_NEEDED" != "true" && "$NPU_UPDATE_NEEDED" != "true" ]]; then
+    elif [[ "$updates_available" == "true" ]]; then
+        if [[ "$AUTO_YES" == false ]]; then
+            read -p "Driver updates are available. Do you want to update now? (y/N) " -n 1 -r
+            echo
+            [[ ! $REPLY =~ ^[Yy]$ ]] && { log_info "Update cancelled."; exit 0; }
+        fi
+    else
         log_info "All drivers are already up to date. Exiting."
         exit 0
     fi

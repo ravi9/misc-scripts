@@ -6,10 +6,10 @@ System Monitor - CPU, GPU (Intel xe/i915), NPU utilization tracker
 Prerequisites:
   - clinfo         (GPU device info)       : apt install clinfo
   - lspci          (PCI device listing)    : apt install pciutils
-  - sudo access    (GPU topology from debugfs)
+  - sudo access    (GPU topology from debugfs; optional, skipped unless sudo works without a password prompt)
 
 Usage:
-  wget https://raw.githubusercontent.com/ravi9/misc-scripts/refs/heads/main/openvino/install-gpu-npu-drivers/print_cpu_gpu_npu_util.sh
+  wget https://raw.githubusercontent.com/ravi9/misc-scripts/refs/heads/main/openvino/gpu-npu-drivers/print_cpu_gpu_npu_util.sh
   bash print_cpu_gpu_npu_util.sh [Interval in seconds, default 1]
   bash print_cpu_gpu_npu_util.sh
   bash print_cpu_gpu_npu_util.sh 5
@@ -149,7 +149,7 @@ count_bits() {
 
 # Xe cores / EUs / vector engines from debugfs topology (needs root; omitted if unavailable)
 GPU_TOPO=""
-[[ -n "$GPU_CARD_NUM" ]] && GPU_TOPO=$(sudo cat /sys/kernel/debug/dri/${GPU_CARD_NUM}/gt0/topology 2>/dev/null)
+[[ -n "$GPU_CARD_NUM" ]] && GPU_TOPO=$(sudo -n cat /sys/kernel/debug/dri/${GPU_CARD_NUM}/gt0/topology 2>/dev/null)
 if [[ -n "$GPU_TOPO" ]]; then
     GEOM_HEX=$(echo "$GPU_TOPO" | awk '/dss mask \(geometry\)/{gsub(/,/,"",$NF); print $NF}')
     XE_CORES=$(count_bits "$GEOM_HEX")
@@ -307,7 +307,7 @@ while true; do
     printf "  %-6s%6s%9s%11s%11s\n" "NPU" "$(pct "$NPU_LOAD")"   "$(mhz "$NPU_FREQ")" "$(pct "$AVG_NPU_LOAD")" "$(mhz "$AVG_NPU_FREQ")"
     printf "\n"
     printf "  %-13s%9s%9s%11s\n" "MEMORY" "USED" "AVG" "PEAK"
-    printf "  %-13s%9s%9s%11s\n" "NPU (? GB)"         "$(gb "$NPU_MEM_GB")" "$(gb "$NPU_MEM_AVG")" "$(gb "$NPU_MEM_PEAK_GB")"
+    printf "  %-13s%9s%9s%11s\n" "NPU"                "$(gb "$NPU_MEM_GB")" "$(gb "$NPU_MEM_AVG")" "$(gb "$NPU_MEM_PEAK_GB")"
     printf "  %-13s%9s%9s%11s\n" "SYS ($SYS_TOTAL_GB GB)" "$(gb "$SYS_USED_GB")" "$(gb "$SYS_MEM_AVG")" "$(gb "$SYS_MEM_PEAK_GB")"
     printf "\n"
     echo " $RULE"

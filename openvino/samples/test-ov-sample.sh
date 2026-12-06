@@ -5,7 +5,7 @@ python3 -m venv ov-env
 source ov-env/bin/activate
 
 pip install openvino
-mkdir test-ov && cd test-ov
+mkdir -p test-ov && cd test-ov
 
 mkdir -p yolo-v2-tiny-vehicle-detection-0001/FP16-INT8
 cd yolo-v2-tiny-vehicle-detection-0001/FP16-INT8

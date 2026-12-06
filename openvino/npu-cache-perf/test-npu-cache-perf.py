@@ -54,7 +54,7 @@ class NpuCachePerfTool:
     
         print(f"OpenVINO version: {ov.__version__}")
         print(f"OpenVINO GenAI version: {ov_genai.__version__}")
-        print(f"CPU Name: {ov_core.get_property("CPU", "FULL_DEVICE_NAME")}")
+        print(f"CPU Name: {ov_core.get_property('CPU', 'FULL_DEVICE_NAME')}")
         print(f"NPU Driver: {ov_core.get_property('NPU', 'NPU_DRIVER_VERSION')}")
         print(f"NPU_MAX_TILES: {ov_core.get_property('NPU', 'NPU_MAX_TILES')}")
         print(f"NPU_DEVICE_TOTAL_MEM_SIZE: {ov_core.get_property('NPU', 'NPU_DEVICE_TOTAL_MEM_SIZE') / (1024 ** 3):.2f} GB")
@@ -234,8 +234,8 @@ class NpuCachePerfTool:
 
                     if parts:
                         line += " (" + "; ".join(parts) + ")"
-                    else:
-                        line += f"{'FAILED':>8}"
+            else:
+                line += f"{'FAILED':>8}"
             print(line)
             print() if "(1st Run)" not in result.config_name else None
             prev_result = result
@@ -263,8 +263,8 @@ class NpuCachePerfTool:
 
                     if parts:
                         line += " (" + "; ".join(parts) + ")"
-                    else:
-                        line += f"{'FAILED':>8}"
+            else:
+                line += f"{'FAILED':>8}"
             print(line)
             print() if "(1st Run)" not in result.config_name else None
 

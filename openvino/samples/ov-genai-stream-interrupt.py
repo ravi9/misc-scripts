@@ -8,9 +8,9 @@ def streamer(subword):
     global stop_generation
     if stop_generation:
         print("\n Stopping LLM generation as per user request..")
-        return True
+        return ov_genai.StreamingStatus.STOP
     print(subword, end='', flush=True)
-    return False
+    return ov_genai.StreamingStatus.RUNNING
 
 def listen_for_exit():
     global stop_generation
@@ -31,7 +31,3 @@ prompt = "The Sun is yellow because"
 
 print("\n Starting LLM generation..")
 pipe.generate(prompt, config, streamer)
-
-# Wait for the listener thread to finish
-listener_thread.join()
-

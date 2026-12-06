@@ -1,6 +1,6 @@
 import argparse
 import os
-from huggingface_hub import HfApi, HfFolder, create_repo
+from huggingface_hub import HfApi, create_repo, get_token
 from huggingface_hub.utils import HfHubHTTPError
 
 def main():
@@ -29,9 +29,9 @@ def main():
             print(f"Warning: Missing file: {file} in model directory")
     
     # Get token
-    token = args.token if args.token else HfFolder.get_token()
+    token = args.token if args.token else get_token()
     if not token:
-        raise ValueError("Hugging Face token not found. Please login using `huggingface-cli login`")
+        raise ValueError("Hugging Face token not found. Please login using `hf auth login`")
     
     api = HfApi(token=token)
     repo_exists = False
