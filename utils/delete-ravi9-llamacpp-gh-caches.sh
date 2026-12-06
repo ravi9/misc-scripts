@@ -1,6 +1,9 @@
 #!/bin/bash
 # Script to delete https://github.com/ravi9/llama.cpp/actions/caches caches older than 1 day
 
+# A failed gh in the "gh | jq" pipeline must fail the pipeline
+set -o pipefail
+
 # Target repository
 REPO="ravi9/llama.cpp"
 
@@ -16,8 +19,12 @@ fi
 echo "Fetching caches older than: $CUTOFF..."
 
 # Fetch cache metadata (ID, key, and size in bytes) to provide a rich summary later
-CACHE_DATA=$(gh cache list -R "$REPO" --limit 100 --json id,key,sizeInBytes,createdAt | \
-jq -c --arg cutoff "$CUTOFF" '.[] | select(.createdAt < $cutoff)')
+# Oldest caches first, so the limit never cuts off the old ones
+if ! CACHE_DATA=$(gh cache list -R "$REPO" --limit 1000 --sort created_at --order asc --json id,key,sizeInBytes,createdAt | \
+jq -c --arg cutoff "$CUTOFF" '.[] | select(.createdAt < $cutoff)'); then
+    echo "[ERROR] Failed to list caches for $REPO" >&2
+    exit 1
+fi
 
 if [ -z "$CACHE_DATA" ]; then
     echo "No old caches found to delete."
@@ -47,7 +54,7 @@ for item in "${CACHE_ITEMS[@]}"; do
     echo "[$CURRENT/$TOTAL_CACHES] Deleting ID: $id (Key: $key)..."
     
     # Attempt deletion and check exit status
-    if gh cache delete "$id" -R "$REPO" 2>/dev/null; then
+    if gh cache delete "$id" -R "$REPO"; then
         ((SUCCESS_COUNT++))
         ((TOTAL_BYTES_FREED+=size))
     else

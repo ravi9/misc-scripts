@@ -7,6 +7,10 @@ To print memory usage in GB and interval of 0.5 seconds:
 python cpu-mem-profiler.py -p "python my-script.py -n 'myarg' " -m GB -i 0.5
 
 memory_info().rss: returns the resident set size, which is the non-swapped physical memory a process has used (in bytes).
+
+CPU and memory are summed over the program and all its child processes.
+CPU usage is a percentage of all cores (100% = every core is busy).
+The profiler exits with the exit code of the program.
 '''
 
 import psutil
@@ -14,6 +18,7 @@ import subprocess
 import time
 import argparse
 import shlex
+import sys
 
 def monitor_program(program, memory_unit='MB', interval=1):
     # Split the program string into arguments
@@ -32,12 +37,31 @@ def monitor_program(program, memory_unit='MB', interval=1):
     start_time = time.time()
     try:
         while True:
-            # Get process info
+            # Get process info for the program and all its child processes
             p = psutil.Process(process.pid)
+            procs = [p] + p.children(recursive=True)
+
+            # The first cpu_percent() call sets the reference point for the interval
+            for proc in procs:
+                try:
+                    proc.cpu_percent(None)
+                except psutil.NoSuchProcess:
+                    pass
+            time.sleep(interval)
+
+            # Sum CPU and memory over the process tree; skip processes that exited
+            cpu_total = 0
+            rss_total = 0
+            for proc in procs:
+                try:
+                    cpu_total += proc.cpu_percent(None)
+                    rss_total += proc.memory_info().rss
+                except psutil.NoSuchProcess:
+                    pass
 
             # Update peak CPU and memory usage
-            cpu_usage = p.cpu_percent(interval=interval) / psutil.cpu_count()
-            memory_usage = p.memory_info().rss / (1024 * 1024 * memory_factor)  # Convert to MB or GB
+            cpu_usage = cpu_total / psutil.cpu_count()
+            memory_usage = rss_total / (1024 * 1024 * memory_factor)  # Convert to MB or GB
 
             cpu_usage_list.append(cpu_usage)
             
@@ -61,9 +85,13 @@ def monitor_program(program, memory_unit='MB', interval=1):
     print(f"\nFinished profiling: {program}")
     print(f"Profiling interval: {interval} sec")
     print(f"Total Duration: {total_duration:.2f} sec")
-    print(f"Peak CPU Usage: {peak_cpu:.2f}%")
-    print(f"Average CPU Usage: {average_cpu:.2f}%")
+    print(f"Peak CPU Usage (% of all cores): {peak_cpu:.2f}%")
+    print(f"Average CPU Usage (% of all cores): {average_cpu:.2f}%")
     print(f"Peak Memory Usage: {peak_memory:.2f} {memory_unit}")
+
+    # Return the program's exit code (128 + signal number if a signal killed it)
+    returncode = process.wait()
+    return returncode if returncode >= 0 else 128 - returncode
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Monitor peak CPU and memory usage of a program.')
@@ -73,5 +101,5 @@ if __name__ == "__main__":
 
     args = parser.parse_args()
 
-    monitor_program(args.program, args.memory_unit, args.interval)
+    sys.exit(monitor_program(args.program, args.memory_unit, args.interval))
 
