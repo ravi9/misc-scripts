@@ -11,14 +11,20 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OPENVINO_INSTALL_DIR="/opt/intel/openvino_${OPENVINO_VERSION_MAJOR}"
 OPENVINO_LINK_DIR="/opt/intel/openvino"
 OPENVINO_TGZ="${SCRIPT_DIR}/openvino.tgz"
-OPENVINO_URL="https://storage.openvinotoolkit.org/repositories/openvino/packages/${OPENVINO_VERSION_MAJOR}/linux/openvino_toolkit_ubuntu24_${OPENVINO_VERSION_FULL}_x86_64.tgz"
+UBUNTU_MAJOR="$(. /etc/os-release && echo "${VERSION_ID%%.*}")"  # 22, 24 or 26
+OPENVINO_URL="https://storage.openvinotoolkit.org/repositories/openvino/packages/${OPENVINO_VERSION_MAJOR}/linux/openvino_toolkit_ubuntu${UBUNTU_MAJOR}_${OPENVINO_VERSION_FULL}_x86_64.tgz"
+
+case "${UBUNTU_MAJOR}" in
+    22|24|26) ;;
+    *) echo "Unsupported Ubuntu version ${UBUNTU_MAJOR}: OpenVINO archives exist for Ubuntu 22, 24 and 26." >&2; exit 1 ;;
+esac
 
 echo "============================================"
 echo "Installing prerequisites (apt)..."
 echo "============================================"
 sudo apt-get update
 sudo apt-get install -y \
-    build-essential libcurl4-openssl-dev libtbb12 \
+    build-essential libssl-dev libtbb12 \
     cmake ninja-build python3-pip \
     curl wget tar git
 
@@ -46,7 +52,7 @@ if [[ -f "${OPENVINO_INSTALL_DIR}/setupvars.sh" ]]; then
     echo "OpenVINO ${OPENVINO_VERSION_MAJOR} already installed at ${OPENVINO_INSTALL_DIR}. Skipping download."
 else
     echo "OpenVINO not found at ${OPENVINO_INSTALL_DIR}. Starting download..."
-    curl -L -o "${OPENVINO_TGZ}" "${OPENVINO_URL}"
+    curl -fL -o "${OPENVINO_TGZ}" "${OPENVINO_URL}"
 
     echo "Extracting OpenVINO to ${OPENVINO_INSTALL_DIR}..."
     sudo mkdir -p "${OPENVINO_INSTALL_DIR}"

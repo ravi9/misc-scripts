@@ -3,14 +3,16 @@
 set -euo pipefail
 
 # https://github.com/ggml-org/llama.cpp/releases
-VERSION="b9987"
+VERSION="b13023"
+# OpenVINO version in the name of the release tarball
+OPENVINO_VERSION="2026.5"
 
 WORKDIR="$HOME/llamacpp-bins"
 MODEL_DIR="$HOME/models_q4_km"
 IMAGE_DIR="$HOME/test_images"
 
 CPU_TAR="llama-${VERSION}-bin-ubuntu-x64.tar.gz"
-OV_TAR="llama-${VERSION}-bin-ubuntu-openvino-2026.2.1-x64.tar.gz"
+OV_TAR="llama-${VERSION}-bin-ubuntu-openvino-${OPENVINO_VERSION}-x64.tar.gz"
 
 CHAT_PROMPT="Describe the image in two sentences."
 

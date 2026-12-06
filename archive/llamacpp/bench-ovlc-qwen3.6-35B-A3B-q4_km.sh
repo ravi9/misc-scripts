@@ -33,7 +33,7 @@ cmake --build build/ReleaseOV --parallel
 
 # Download model
 mkdir -p ~/models
-wget https://huggingface.co/bartowski/Qwen_Qwen3.6-35B-A3B-GGUF/resolve/main/Qwen_Qwen3.6-35B-A3B-Q4_K_M.gguf \  
+wget https://huggingface.co/bartowski/Qwen_Qwen3.6-35B-A3B-GGUF/resolve/main/Qwen_Qwen3.6-35B-A3B-Q4_K_M.gguf \
      -O ~/models/Qwen_Qwen3.6-35B-A3B-Q4_K_M.gguf
 
 # Run benchmark

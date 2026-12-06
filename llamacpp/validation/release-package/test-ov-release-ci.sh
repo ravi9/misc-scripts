@@ -23,7 +23,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 REPO_ROOT="${REPO_ROOT:-$SCRIPT_DIR/llama.cpp}"
-OV_ROOT="${OV_ROOT:-/opt/intel/openvino_2026.2.1}"
+OV_ROOT="${OV_ROOT:-/opt/intel/openvino}"
 BUILD_DIR="${BUILD_DIR:-build/ReleaseOV-CI}"
 TAR_PATH="${TAR_PATH:-$SCRIPT_DIR/test-llama-bin-ubuntu-openvino-x64.tar.gz}"
 TEST_DIR="${TEST_DIR:-$SCRIPT_DIR/test-openvino-extracted}"
@@ -55,7 +55,7 @@ echo "  Build dir : $REPO_ROOT/$BUILD_DIR  (separate from build/ReleaseOV)"
 echo "  Tarball   : $TAR_PATH"
 echo "  Test dir  : $TEST_DIR"
 
-cd "$REPO_ROOT"
+cd "$REPO_ROOT" || fail "cannot cd to $REPO_ROOT"
 
 # -----------------------------------------------------------------------------
 # 1-3. Configure + build - same flags as the release.yml CI step
@@ -76,11 +76,15 @@ if [ "$SKIP_BUILD" != "1" ]; then
         -DGGML_OPENVINO=ON \
         -DCMAKE_INSTALL_RPATH='$ORIGIN' \
         -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+        -DGGML_BACKEND_DL=ON \
+        -DGGML_NATIVE=OFF \
+        -DGGML_CPU_ALL_VARIANTS=ON \
         -DLLAMA_BUILD_EXAMPLES=OFF \
         -DLLAMA_BUILD_TESTS=OFF \
         -DLLAMA_BUILD_TOOLS=ON \
         -DLLAMA_BUILD_SERVER=ON \
         -DGGML_RPC=ON \
+        -DLLAMA_CONNECT=ON \
         || fail "CMake configure failed"
 
     section "Building (this can take a while on a cold cache)"
@@ -144,9 +148,12 @@ echo "  Files: $(find "$test_dir_inner" -maxdepth 1 -type f | wc -l)"
 section "Running ./llama-cli -h with sanitised env (LD_LIBRARY_PATH unset)"
 
 echo ""
-echo "--- ldd ./llama-cli (unresolved deps appear as 'not found') ---"
-( cd "$test_dir_inner" && env -u LD_LIBRARY_PATH ldd ./llama-cli ) || true
-missing="$( cd "$test_dir_inner" && env -u LD_LIBRARY_PATH ldd ./llama-cli 2>/dev/null | grep -c 'not found' )"
+# With -DGGML_BACKEND_DL=ON the OpenVINO backend is dlopen'ed, so ldd ./llama-cli
+# does not show its dependencies; check the backend library as well.
+[ -f "$test_dir_inner/libggml-openvino.so" ] || fail "libggml-openvino.so not found in $test_dir_inner"
+echo "--- ldd ./llama-cli ./libggml-openvino.so (unresolved deps appear as 'not found') ---"
+( cd "$test_dir_inner" && env -u LD_LIBRARY_PATH ldd ./llama-cli ./libggml-openvino.so ) || true
+missing="$( cd "$test_dir_inner" && env -u LD_LIBRARY_PATH ldd ./llama-cli ./libggml-openvino.so 2>/dev/null | grep -c 'not found' )"
 
 echo ""
 echo "--- ./llama-cli -h (first 30 lines) ---"

@@ -13,7 +13,7 @@ MODEL_PATH="${MODEL_PATH:-$HOME/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf}"
 if [ ! -f "$MODEL_PATH" ]; then
     echo "Model not found at $MODEL_PATH, downloading..."
     mkdir -p "$(dirname "$MODEL_PATH")"
-    wget --no-check-certificate -O "$MODEL_PATH" \
+    wget -O "$MODEL_PATH" \
         https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf
 fi
 
@@ -42,7 +42,8 @@ echo "Model: $MODEL_PATH"
 echo ""
 
 # Run the tests, mounting the model directory
-DEVICE_ARGS="--device=/dev/dri:/dev/dri"
+DEVICE_ARGS=""
+[ -e /dev/dri ] && DEVICE_ARGS="$DEVICE_ARGS --device=/dev/dri:/dev/dri"
 [ -e /dev/accel ] && DEVICE_ARGS="$DEVICE_ARGS --device=/dev/accel:/dev/accel"
 
 docker run --rm \

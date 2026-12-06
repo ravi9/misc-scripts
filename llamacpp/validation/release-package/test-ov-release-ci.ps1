@@ -1,4 +1,11 @@
-# test-openvino-ci-pack.ps1
+# test-ov-release-ci.ps1
+#
+# NOTE: this script mirrors an OLDER release.yml windows-openvino job. The
+# current job differs: it configures with -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF
+# -DGGML_CPU=OFF (no LLAMA_BUILD_* / GGML_RPC flags), builds only the
+# ggml-openvino target (llama-server and the CPU backend come from the
+# windows-cpu zip in the release "Merge artifacts" step), also packs
+# docs\licensing as openvino-licensing, and zips the contents of bin\Release.
 #
 # Local validation for the windows-openvino release packaging fix in
 # llama.cpp/.github/workflows/release.yml. Mirrors the fixed CI job:
