@@ -8,8 +8,8 @@ https://docs.openvino.ai/2026/get-started/install-openvino/install-openvino-arch
 USAGE
 
 # === CONFIGURATION ===
-export OPENVINO_VERSION_MAJOR=2026.5
-export OPENVINO_VERSION_FULL=2026.5.0.23836.73088206582
+export OPENVINO_VERSION_MAJOR=2026.5.1
+export OPENVINO_VERSION_FULL=2026.5.1.23908.ab249a03430
 export OPENVINO_INSTALL_DIR=/opt/intel/openvino_${OPENVINO_VERSION_MAJOR}
 export OPENVINO_LINK_DIR=/opt/intel/openvino
 

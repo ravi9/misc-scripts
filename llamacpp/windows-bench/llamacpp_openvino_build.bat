@@ -6,8 +6,8 @@ REM llama.cpp OpenVINO Build Script (Ninja)
 REM Source: ggml/src/ggml-openvino/dev_doc/COOKBOOK.md
 REM ============================================
 
-set "OPENVINO_VERSION_MAJOR=2026.5"
-set "OPENVINO_VERSION_FULL=2026.5.0.23836.73088206582"
+set "OPENVINO_VERSION_MAJOR=2026.5.1"
+set "OPENVINO_VERSION_FULL=2026.5.1.23908.ab249a03430"
 
 set "SCRIPT_DIR=%~dp0"
 set "VCPKG_DIR=C:\vcpkg"

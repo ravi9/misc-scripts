@@ -4,8 +4,8 @@
 # ============================================
 set -euo pipefail
 
-OPENVINO_VERSION_MAJOR="2026.5"
-OPENVINO_VERSION_FULL="2026.5.0.23836.73088206582"
+OPENVINO_VERSION_MAJOR="2026.5.1"
+OPENVINO_VERSION_FULL="2026.5.1.23908.ab249a03430"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OPENVINO_INSTALL_DIR="/opt/intel/openvino_${OPENVINO_VERSION_MAJOR}"
