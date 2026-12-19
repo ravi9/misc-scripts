@@ -4,9 +4,9 @@
 - https://github.com/intel/compute-runtime/releases 
 ---
 ### Automated install / update (recommended)
-- [update-intel-gpu-npu-drivers.sh](update-intel-gpu-npu-drivers.sh) compares the installed GPU and NPU drivers with the latest GitHub releases, then installs or updates them.
+- [update-intel-gpu-npu-drivers.sh](update-intel-gpu-npu-drivers.sh) compares the installed GPU and NPU drivers with the latest GitHub releases, then installs or updates them. For the Graphics Compiler (IGC) it installs the version that the compute-runtime release names, not the latest IGC release: the runtime packages work with exactly one IGC version.
 - The manual steps below pin specific versions.
-- When the script installs or updates the NPU driver, it also makes sure the Level Zero loader (`libze1`) is 1.27.0 or newer: from the Ubuntu archive on 26.04, from the pinned PPA snapshot `.deb` on 24.04. If `NPU` is still missing from the OpenVINO device list, install `libze1` as shown in the NPU steps below.
+- When the script installs or updates the NPU driver, it also makes sure the Level Zero loader (`libze_loader.so.1`) is 1.27.0 or newer. A loader from the `level-zero` package of oneapi-src/level-zero counts too. If the loader is missing or too old, the script installs `libze1`: from the Ubuntu archive on 26.04, from the pinned PPA snapshot `.deb` on 24.04. If `NPU` is still missing from the OpenVINO device list, install `libze1` as shown in the NPU steps below.
 ```bash
 wget https://raw.githubusercontent.com/ravi9/misc-scripts/refs/heads/main/openvino/gpu-npu-drivers/update-intel-gpu-npu-drivers.sh
 bash update-intel-gpu-npu-drivers.sh
@@ -77,8 +77,11 @@ sudo dpkg -i *.deb
 wget https://snapshot.ppa.launchpadcontent.net/kobuk-team/intel-graphics/ubuntu/20260324T100000Z/pool/main/l/level-zero-loader/libze1_1.27.0-1~24.04~ppa2_amd64.deb
 sudo dpkg -i libze1_*.deb
 
-# Force overwrite the old system level-zero file if above fails.
-sudo dpkg -i --force-overwrite ./libze1_*.deb
+# If dpkg stops with "trying to overwrite ... which is also in package level-zero", you have the
+# loader from oneapi-src/level-zero. Check its version: dpkg -l level-zero
+# - 1.27.0 or newer: you do not need libze1. Skip this step.
+# - older: update or remove the level-zero package, then install libze1 again.
+# Do not use --force-overwrite: then two packages own the same loader files.
 
 # Ubuntu 26.04: skip the PPA .deb above. The Ubuntu archive has libze1 1.28.2:
 # sudo apt install -y libze1

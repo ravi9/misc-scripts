@@ -18,8 +18,9 @@ readonly NC='\033[0m'
 
 TEMP_DIR=""
 GITHUB_TOKEN=""
-# Level Zero loader (libze1): OpenVINO lists the NPU only with libze1 >= LIBZE1_MIN_VERSION.
-# The Ubuntu 24.04 archive has 1.16.1, so on 24.04 the script installs this pinned PPA snapshot .deb.
+# Level Zero loader (libze_loader.so.1): OpenVINO lists the NPU only with a loader >= LIBZE1_MIN_VERSION.
+# The loader comes from the libze1 package, or from the 'level-zero' package of oneapi-src/level-zero.
+# The Ubuntu 24.04 archive has libze1 1.16.1, so on 24.04 the script installs this pinned PPA snapshot .deb.
 readonly LIBZE1_MIN_VERSION="1.27.0"
 readonly LIBZE1_UBUNTU2404_DEB_URL="https://snapshot.ppa.launchpadcontent.net/kobuk-team/intel-graphics/ubuntu/20260324T100000Z/pool/main/l/level-zero-loader/libze1_1.27.0-1~24.04~ppa2_amd64.deb"
 trap 'cleanup' EXIT INT TERM
@@ -55,11 +56,12 @@ ver_ge() {
 
 # ----------------------------------------------------------------------
 # Get installed version of a package (without epoch/debian/+build suffix)
+# A removed (rc) or unconfigured package counts as not installed.
 # ----------------------------------------------------------------------
 get_installed_version() {
     local pkg="$1"
     local ver
-    ver=$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null | cut -d':' -f2 | sed 's/[~+-].*//' || true)
+    ver=$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$pkg" 2>/dev/null | sed -n 's/^installed //p' | cut -d':' -f2 | sed 's/[~+-].*//' || true)
     [[ -z "$ver" ]] && echo "none" || echo "$ver"
 }
 
@@ -93,16 +95,13 @@ github_api_get() {
 }
 
 # ----------------------------------------------------------------------
-# Fetch latest release assets from GitHub, return a newline-separated list
+# From a GitHub release JSON, return a newline-separated list
 # of "url|version" for each asset matching a given pattern.
 # For .deb files: version is extracted from the filename (after _).
 # For tarballs: version is the release tag (passed separately).
 # ----------------------------------------------------------------------
-fetch_assets_with_versions() {
-    local repo="$1" pattern="$2"
-    local api_url="https://api.github.com/repos/${repo}/releases/latest"
-    local response
-    response=$(github_api_get "$api_url") || return 1
+parse_assets_with_versions() {
+    local response="$1" pattern="$2"
     # Extract tag version (for NPU we'll use this directly)
     local tag
     tag=$(echo "$response" | grep -o '"tag_name": *"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"/\1/')
@@ -135,8 +134,9 @@ fetch_assets_with_versions() {
 check_gpu_updates() {
     log_step "Checking Intel GPU driver versions..."
     local repo="intel/compute-runtime"
-    local assets_with_versions
-    assets_with_versions=$(fetch_assets_with_versions "$repo" "\.deb$") || return 1
+    local cr_response assets_with_versions
+    cr_response=$(github_api_get "https://api.github.com/repos/${repo}/releases/latest") || return 1
+    assets_with_versions=$(parse_assets_with_versions "$cr_response" "\.deb$")
 
     declare -A pkg_pattern=(
         ["intel-opencl-icd"]="intel-opencl-icd_.*\.deb"
@@ -171,15 +171,24 @@ check_gpu_updates() {
         fi
     done
 
-    # IGC (separate repo)
+    # IGC (separate repo). A compute-runtime release works with exactly one IGC version
+    # and names it in its release notes. The latest IGC release can be newer; with it,
+    # dpkg cannot configure the runtime packages.
     local igc_repo="intel/intel-graphics-compiler"
-    local igc_assets
-    igc_assets=$(fetch_assets_with_versions "$igc_repo" "\.deb$") || return 1
+    local igc_tag
+    igc_tag=$(echo "$cr_response" | grep -oE 'intel-graphics-compiler/releases/tag/v[0-9]+(\.[0-9]+)+' | head -1 | sed 's|.*/||' || true)
+    if [[ -z "$igc_tag" ]]; then
+        log_error "The compute-runtime ${GPU_CR_LATEST[intel-opencl-icd]} release notes do not name the IGC version it needs."
+        return 1
+    fi
+    local igc_response igc_assets
+    igc_response=$(github_api_get "https://api.github.com/repos/${igc_repo}/releases/tags/${igc_tag}") || return 1
+    igc_assets=$(parse_assets_with_versions "$igc_response" "\.deb$")
     declare -A igc_pattern=(
         ["intel-igc-core-2"]="intel-igc-core-2_.*\.deb"
         ["intel-igc-opencl-2"]="intel-igc-opencl-2_.*\.deb"
     )
-    declare -gA IGC_LATEST
+    declare -gA IGC_REQUIRED
     declare -gA IGC_ASSET
     GPU_IGC_UPDATE_NEEDED=false
 
@@ -199,9 +208,10 @@ check_gpu_updates() {
             return 1
         fi
         IGC_ASSET["$pkg"]="$match_url"
-        IGC_LATEST["$pkg"]="$match_ver"
+        IGC_REQUIRED["$pkg"]="$match_ver"
         local installed=$(get_installed_version "$pkg")
-        if [[ "$installed" == "none" ]] || ! ver_ge "$installed" "$match_ver"; then
+        # Exact match: a newer IGC is as wrong as an older one.
+        if [[ "$installed" != "$match_ver" ]]; then
             GPU_IGC_UPDATE_NEEDED=true
         fi
     done
@@ -266,7 +276,7 @@ print_summary() {
         igc_cur+=("$(get_installed_version "$pkg")")
     done
     echo "  Current versions: ${igc_cur[*]}"
-    echo "  Latest:           ${IGC_LATEST[intel-igc-core-2]} (IGC version)"
+    echo "  Required:         ${IGC_REQUIRED[intel-igc-core-2]} (IGC version for compute-runtime ${GPU_CR_LATEST[intel-opencl-icd]})"
     echo "  Update needed:    ${GPU_IGC_UPDATE_NEEDED}"
 
     echo -e "\n${BLUE}NPU Driver (intel-level-zero-npu):${NC}"
@@ -291,7 +301,8 @@ install_debs_from_urls() {
     done
     [[ ${#deb_files[@]} -eq 0 ]] && return 0
     log_info "Installing ${#deb_files[@]} package(s) with dpkg..."
-    sudo dpkg -i "${deb_files[@]}" || sudo apt-get install -f -y
+    # --no-remove: apt must add missing dependencies, not remove a driver to fix them.
+    sudo dpkg -i "${deb_files[@]}" || sudo apt-get install -f -y --no-remove
 }
 
 # ----------------------------------------------------------------------
@@ -299,36 +310,42 @@ install_debs_from_urls() {
 # ----------------------------------------------------------------------
 perform_gpu_update() {
     log_step "Updating Intel GPU drivers..."
+    [[ "$GPU_IGC_UPDATE_NEEDED" != "true" && "$GPU_CR_UPDATE_NEEDED" != "true" ]] && { log_info "GPU drivers already up to date."; return 0; }
+
+    # Install IGC and the compute-runtime packages in one dpkg call. The runtime needs
+    # exactly its IGC version, so an IGC change alone breaks the installed runtime.
     local urls=()
-
-    # Install IGC first because the compute-runtime packages declare it as a dependency.
-    # Doing the runtime packages first causes dpkg to leave them unconfigured, and then
-    # the script has to be run again after IGC is installed.
-    if [[ "$GPU_IGC_UPDATE_NEEDED" == "true" ]]; then
-        for pkg in intel-igc-core-2 intel-igc-opencl-2; do
-            urls+=("${IGC_ASSET[$pkg]}")
-        done
-        install_debs_from_urls "${urls[@]}" || return 1
-        sudo apt-get install -f -y || true
-    fi
-
-    urls=()
-    if [[ "$GPU_CR_UPDATE_NEEDED" == "true" ]]; then
-        for pkg in intel-opencl-icd intel-ocloc libigdgmm12 libze-intel-gpu1; do
-            urls+=("${GPU_CR_ASSET[$pkg]}")
-        done
-        install_debs_from_urls "${urls[@]}" || return 1
-    fi
+    for pkg in intel-igc-core-2 intel-igc-opencl-2; do
+        urls+=("${IGC_ASSET[$pkg]}")
+    done
+    for pkg in intel-opencl-icd intel-ocloc libigdgmm12 libze-intel-gpu1; do
+        urls+=("${GPU_CR_ASSET[$pkg]}")
+    done
+    install_debs_from_urls "${urls[@]}" || return 1
 }
 
 # ----------------------------------------------------------------------
-# Make sure a Level Zero loader (libze1) new enough for the NPU is installed
+# Version of the Level Zero loader that the dynamic linker uses, from the
+# real file name (libze_loader.so.1.28.2 -> 1.28.2). It does not matter
+# which package owns the file.
 # ----------------------------------------------------------------------
-ensure_libze1() {
+get_ze_loader_version() {
+    local lib ver
+    lib=$(/sbin/ldconfig -p 2>/dev/null | awk '$1 == "libze_loader.so.1" && /x86-64/ {print $NF; exit}' || true)
+    [[ -n "$lib" ]] || { echo "none"; return 0; }
+    ver=$(readlink -f "$lib" || true)
+    ver="${ver##*.so.}"
+    [[ "$ver" =~ ^[0-9]+(\.[0-9]+)+$ ]] && echo "$ver" || echo "none"
+}
+
+# ----------------------------------------------------------------------
+# Make sure a Level Zero loader new enough for the NPU is installed
+# ----------------------------------------------------------------------
+ensure_ze_loader() {
     local installed
-    installed=$(get_installed_version libze1)
+    installed=$(get_ze_loader_version)
     if ver_ge "$installed" "$LIBZE1_MIN_VERSION"; then
-        log_info "libze1 ${installed} is already installed (>= ${LIBZE1_MIN_VERSION})."
+        log_info "Level Zero loader ${installed} is already installed (>= ${LIBZE1_MIN_VERSION})."
         return 0
     fi
 
@@ -339,17 +356,20 @@ ensure_libze1() {
 
     if ver_ge "$candidate" "$LIBZE1_MIN_VERSION"; then
         log_info "Installing libze1 ${candidate} from the Ubuntu archive ..."
-        sudo apt-get install -y libze1 || return 1
+        sudo apt-get install -y --no-remove libze1 || return 1
     elif grep -q '^VERSION_ID="24.04"' /etc/os-release 2>/dev/null; then
         local filename
         filename=$(basename "$LIBZE1_UBUNTU2404_DEB_URL")
         local dest="${TEMP_DIR}/${filename}"
         log_info "Downloading ${filename} ..."
         curl -k -sSfL --retry 3 --retry-delay 1 -o "$dest" "$LIBZE1_UBUNTU2404_DEB_URL" || return 1
-        # Force overwrite the old system level-zero file if the plain install fails.
-        sudo dpkg -i "$dest" || sudo dpkg -i --force-overwrite "$dest" || return 1
+        # No --force-overwrite: if another package owns the loader files, do not replace them.
+        if ! sudo dpkg -i "$dest"; then
+            log_error "Could not install ${filename}. If another package owns the loader files (for example 'level-zero'), update or remove that package, then run again."
+            return 1
+        fi
     else
-        log_warn "No libze1 >= ${LIBZE1_MIN_VERSION} found for this Ubuntu release (installed: ${installed}, apt candidate: ${candidate})."
+        log_warn "No Level Zero loader >= ${LIBZE1_MIN_VERSION} found for this Ubuntu release (installed: ${installed}, apt candidate libze1: ${candidate})."
         log_warn "OpenVINO may not list the NPU until you install libze1 >= ${LIBZE1_MIN_VERSION}."
     fi
 }
@@ -369,8 +389,23 @@ perform_npu_update() {
     mapfile -t debs < <(find "$extract_dir" -name '*.deb' -type f)
     [[ ${#debs[@]} -eq 0 ]] && { log_error "No .deb files in NPU tarball"; return 1; }
     sudo dpkg --purge --force-remove-reinstreq intel-driver-compiler-npu intel-fw-npu intel-level-zero-npu 2>/dev/null || true
-    sudo dpkg -i "${debs[@]}" || sudo apt-get install -f -y
-    ensure_libze1 || return 1
+    sudo dpkg -i "${debs[@]}" || sudo apt-get install -f -y --no-remove || return 1
+    ensure_ze_loader || return 1
+}
+
+# ----------------------------------------------------------------------
+# Fail if a driver package is not fully installed after the update
+# ----------------------------------------------------------------------
+verify_packages_installed() {
+    local missing=()
+    for pkg in intel-igc-core-2 intel-igc-opencl-2 intel-opencl-icd intel-ocloc libigdgmm12 \
+               libze-intel-gpu1 intel-level-zero-npu; do
+        [[ "$(get_installed_version "$pkg")" != "none" ]] || missing+=("$pkg")
+    done
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        log_error "Not installed after the update: ${missing[*]}"
+        return 1
+    fi
 }
 
 # ----------------------------------------------------------------------
@@ -469,9 +504,10 @@ main() {
 
     perform_gpu_update || { log_error "GPU update failed"; exit 1; }
     perform_npu_update || { log_error "NPU update failed"; exit 1; }
-    sudo apt-get install -f -y
+    sudo apt-get install -f -y --no-remove
 
     validate_installation
+    verify_packages_installed || { log_error "The driver update is not complete. See the dpkg/apt messages above."; exit 1; }
     log_info "All operations completed successfully."
 }
 
